@@ -37,6 +37,7 @@ jobs:
       - run: test/publish-test
       - run: test/mirror-test
       - run: test/gc-test
+      - run: test/bump-workflow-test
 
   list_edited_formulas:
     runs-on: namespace-profile-ruby-linux-x86
