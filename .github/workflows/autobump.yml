@@ -38,7 +38,6 @@ jobs:
         with:
           core: false
           cask: false
-          test-bot: false
           token: ${{ steps.app-token.outputs.token }}
 
       - name: Configure Git user
