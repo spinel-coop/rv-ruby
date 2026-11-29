@@ -3,8 +3,8 @@ require File.expand_path("../Abstract/rv-portable-formula", __dir__)
 class RvPortableZlib < RvPortableFormula
   desc "General-purpose lossless data-compression library"
   homepage "https://zlib.net/"
-  url "https://github.com/madler/zlib/releases/download/v1.3.2/zlib-1.3.2.tar.gz"
-  sha256 "bb329a0a2cd0274d05519d61c667c062e06990d72e125ee2dfa8de64f0119d16"
+  url "https://github.com/madler/zlib/releases/download/v1.4/zlib-1.4.tar.gz"
+  sha256 "02dd159783677a749c04adbdd02b55b8a2bcc7e054f51b76b549199a916ad584"
   license "Zlib"
 
   livecheck do
