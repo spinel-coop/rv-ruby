@@ -1,4 +1,4 @@
-name: Bump rubies
+name: Bump formulas
 
 on:
   workflow_dispatch:
