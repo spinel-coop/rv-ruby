@@ -1,0 +1,140 @@
+#!/bin/bash
+# Test the shell logic in the daily bump workflow.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+WORKFLOW=".github/workflows/bump.yml"
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+
+fail() { echo "FAIL: $*" >&2; exit 1; }
+
+# Print one step's `run` block, or one of its scalar fields, from bump.yml's bump job.
+step_yaml() { # step_yaml <step name> <run|field name>
+  ruby -ryaml -e '
+    name, field = ARGV[0], ARGV[1]
+    steps = YAML.load_file(ARGV[2]).fetch("jobs").fetch("bump").fetch("steps")
+    step = steps.find { |s| s["name"] == name } or abort "no step named #{name.inspect}"
+    value = step.fetch(field)
+    abort "step #{name.inspect} has no #{field.inspect}" unless value.is_a?(String)
+    puts value
+  ' "$1" "$2" "$WORKFLOW"
+}
+
+step_run() { # step_run <dir> <step name> [VAR=value ...]
+  local dir="$1" name="$2"; shift 2
+  step_yaml "$name" run > "$dir/step.sh"
+  ( cd "$dir" && env GITHUB_OUTPUT="$dir/out" "$@" bash -e "$dir/step.sh" )
+}
+
+# A checkout with two portables, and a ruby
+mkdir -p "$tmp/Formula"
+: > "$tmp/Formula/rv-portable-zlib.rb"
+: > "$tmp/Formula/rv-portable-libedit.rb"
+: > "$tmp/Formula/rv-ruby-3.4.1.rb"
+
+rm -f "$tmp/out"
+step_run "$tmp" "Get list of portable formulae" > "$tmp/step.log"
+grep -qx 'list=rv-portable-libedit rv-portable-zlib' "$tmp/out" \
+  || fail "list step wrote $(cat "$tmp/out")"
+
+# A dispatch input picks the formulae instead of the whole directory.
+rm -f "$tmp/out"
+step_run "$tmp" "Get list of portable formulae" PORTABLES=rv-portable-openssl > "$tmp/step.log"
+grep -qx 'list=rv-portable-openssl' "$tmp/out" || fail "list step ignored the dispatch input"
+
+# An empty Formula/ directory fails the step, instead of handing brew a literal glob.
+mkdir -p "$tmp/empty/Formula"
+if step_run "$tmp/empty" "Get list of portable formulae" > "$tmp/err" 2>&1; then
+  fail "list step passed with no portable formulae"
+fi
+grep -q 'no Formula/rv-portable-\*\.rb' "$tmp/err" \
+  || fail "list step failed without saying why: $(cat "$tmp/err")"
+
+# Stub brew so we can test the step.
+stub="$tmp/bin"
+mkdir -p "$stub"
+cat > "$stub/brew" <<'STUB'
+#!/bin/bash
+printf '%s\n' "brew $*" >> "$BREW_LOG"
+exit "${BREW_EXIT:-0}"
+STUB
+chmod +x "$stub/brew"
+
+rm -f "$tmp/brew.log"
+step_run "$tmp" "Bump portable formulae" \
+  PATH="$stub:$PATH" BREW_LOG="$tmp/brew.log" PORTABLES="rv-portable-libedit rv-portable-zlib"
+grep -qx 'brew bump --no-fork --open-pr --formulae rv-portable-libedit rv-portable-zlib' "$tmp/brew.log" \
+  || fail "bump step ran $(cat "$tmp/brew.log")"
+
+# Make sure the step fails if brew fails.
+if step_run "$tmp" "Bump portable formulae" \
+     PATH="$stub:$PATH" BREW_LOG="$tmp/brew.log" BREW_EXIT=1 PORTABLES=rv-portable-zlib >/dev/null 2>&1; then
+  fail "bump step ignored a brew failure"
+fi
+
+# Make sure our step will reset an Ruby PR branches before bumping.
+repo="$tmp/repo"
+mkdir -p "$repo"
+git -C "$repo" init -q -b main
+git -C "$repo" -c user.name=t -c user.email=t@t commit -q --allow-empty -m base
+base=$(git -C "$repo" rev-parse HEAD)
+git -C "$repo" switch -q -c bump/ruby-9.9.9
+git -C "$repo" -c user.name=t -c user.email=t@t commit -q --allow-empty -m "add ruby 9.9.9"
+step_run "$repo" "Reset the checkout to the workflow commit" GITHUB_SHA="$base" >"$tmp/step.log" 2>&1
+[[ "$(git -C "$repo" rev-parse HEAD)" == "$base" ]] \
+  || fail "reset step left HEAD on the ruby bump"
+git -C "$repo" rev-parse --verify -q bump/ruby-9.9.9 >/dev/null \
+  || fail "reset step dropped the ruby branch"
+
+# Make sure our steps set up exactly what we need.
+quotes="''"
+[[ "$(step_yaml "Bump portable formulae" if)" == "\${{ !inputs.dry_run && steps.portables.outputs.list != $quotes }}" ]] \
+  || fail "bump step is not guarded by dry_run and the list"
+[[ "$(step_yaml "Configure Git user" if)" == '${{ !inputs.dry_run }}' ]] \
+  || fail "git identity is conditional on new rubies"
+[[ "$(step_yaml "Get list of portable formulae" id)" == "portables" ]] \
+  || fail "list step has no id"
+grep -q 'PORTABLES: ${{ steps.portables.outputs.list }}' "$WORKFLOW" \
+  || fail "bump step is not wired to the list step"
+grep -q 'HOMEBREW_GITHUB_API_TOKEN: ${{ steps.app-token.outputs.token }}' "$WORKFLOW" \
+  || fail "bump step has no API token"
+grep -q 'core: shallow' "$WORKFLOW" || fail "core is not available for livecheck"
+
+# Create a repo fixture to set up from.
+origin="$tmp/tap-origin.git"
+git init -q --bare "$origin"
+git -C "$origin" symbolic-ref HEAD refs/heads/main
+src="$tmp/tap-src"
+git init -q -b main "$src"
+git -C "$src" -c user.name=t -c user.email=t@t commit -q --allow-empty -m base
+main_sha=$(git -C "$src" rev-parse HEAD)
+git -C "$src" remote add origin "$origin"
+git -C "$src" push -q origin main
+git -C "$src" switch -q -c topic
+git -C "$src" -c user.name=t -c user.email=t@t commit -q --allow-empty -m topic
+topic_sha=$(git -C "$src" rev-parse HEAD)
+git -C "$src" push -q origin topic
+
+# Make sure we clone the repo and set the default branch.
+tap="$tmp/tap"
+mkdir -p "$tap/bin"
+git init -q "$tap"
+git -C "$tap" remote add origin "$origin"
+git -C "$tap" fetch -q --no-tags --depth=1 origin "+$topic_sha:refs/remotes/origin/topic"
+git -C "$tap" checkout -q "$topic_sha"
+printf '#!/bin/sh\ntouch "%s/tapped"\n' "$tap" > "$tap/bin/setup"
+chmod +x "$tap/bin/setup"
+if git -C "$tap" rev-parse --verify -q origin/main >/dev/null; then
+  fail "the fixture already has origin/main, so it does not reproduce a dispatched branch"
+fi
+
+# Make sure we set it up as a tap.
+if ! step_run "$tap" "Tap repo" GITHUB_SHA="$topic_sha" >"$tmp/step.log" 2>&1; then
+  fail "the tap step failed: $(cat "$tmp/step.log")"
+fi
+[[ -f "$tap/tapped" ]] || fail "the tap step does not run bin/setup"
+[[ "$(git -C "$tap" rev-parse origin/HEAD 2>/dev/null)" == "$main_sha" ]] \
+  || fail "the tap step leaves brew bump without the default branch to branch off"
+
+echo ok

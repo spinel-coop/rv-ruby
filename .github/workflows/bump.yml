@@ -1,4 +1,4 @@
-name: Bump rubies
+name: Bump formulas
 
 on:
   workflow_dispatch:
@@ -12,6 +12,11 @@ on:
         required: false
         type: boolean
         default: false
+      portables:
+        description: "Only bump these portable formulae (space-separated, default all of them)"
+        required: false
+        type: string
+
   schedule:
     - cron: "30 2 * * *"
 
@@ -21,7 +26,7 @@ permissions:
 jobs:
   bump:
     if: ${{ github.repository == 'spinel-coop/rv-ruby' }}
-    runs-on: ubuntu-latest
+    runs-on: namespace-profile-ruby-linux-x86
     steps:
       # Pull requests opened with the default token don't trigger CI, so there would be nothing to merge on.
       - uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
@@ -40,6 +45,16 @@ jobs:
         with:
           ruby-version: "3.4"
 
+      - name: Configure Git user
+        if: ${{ !inputs.dry_run }}
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          APP_SLUG: ${{ steps.app-token.outputs.app-slug }}
+        run: |
+          user_id=$(gh api "/users/${APP_SLUG}[bot]" --jq .id)
+          git config user.name "${APP_SLUG}[bot]"
+          git config user.email "${user_id}+${APP_SLUG}[bot]@users.noreply.github.com"
+
       - name: Find new rubies
         id: list
         env:
@@ -52,16 +67,6 @@ jobs:
           bumps=$(bin/rv-bump list "${args[@]}")
           echo "$bumps" | jq .
           echo "versions=$(echo "$bumps" | jq --raw-output 'map(.version) | join(" ")')" >> "$GITHUB_OUTPUT"
-
-      - name: Configure Git user
-        if: ${{ !inputs.dry_run && steps.list.outputs.versions != '' }}
-        env:
-          GH_TOKEN: ${{ steps.app-token.outputs.token }}
-          APP_SLUG: ${{ steps.app-token.outputs.app-slug }}
-        run: |
-          user_id=$(gh api "/users/${APP_SLUG}[bot]" --jq .id)
-          git config user.name "${APP_SLUG}[bot]"
-          git config user.email "${user_id}+${APP_SLUG}[bot]@users.noreply.github.com"
 
       - name: Open pull requests
         if: ${{ !inputs.dry_run && steps.list.outputs.versions != '' }}
@@ -88,3 +93,51 @@ jobs:
               --body "ruby-lang.org published Ruby $version. This formula was written by \`bin/rv-bump\`."
             gh pr merge "$branch" --auto --merge
           done
+
+      # After Ruby versions are checked, we look for updates to Ruby's dependencies,
+      # which are statically compiled into our binaries.
+      - name: Get list of portable formulae
+        id: portables
+        env:
+          PORTABLES: ${{ inputs.portables }}
+        run: |
+          shopt -s nullglob
+          formulae=(Formula/rv-portable-*.rb)
+          if [[ ${#formulae[@]} -eq 0 ]]; then
+            echo "::error::no Formula/rv-portable-*.rb in the checkout"
+            exit 1
+          fi
+          if [[ -z "$PORTABLES" ]]; then
+            PORTABLES=$(basename -s .rb "${formulae[@]}" | xargs)
+          fi
+          echo "portables: $PORTABLES"
+          echo "list=$PORTABLES" >> "$GITHUB_OUTPUT"
+
+      - name: Set up Homebrew
+        if: ${{ steps.portables.outputs.list != '' }}
+        uses: Homebrew/actions/setup-homebrew@main
+        with:
+          core: shallow
+          cask: false
+          token: ${{ steps.app-token.outputs.token }}
+
+      - name: Reset the checkout to the workflow commit
+        if: ${{ steps.portables.outputs.list != '' }}
+        run: git switch --detach "$GITHUB_SHA"
+
+      - name: Tap repo
+        if: ${{ steps.portables.outputs.list != '' }}
+        run: |
+            bin/setup
+            # brew would do this if our tap was named homebrew-rv-ruby, but it's not
+            git fetch --quiet --tags origin "$GITHUB_SHA" '+refs/heads/*:refs/remotes/origin/*'
+            git remote set-head origin --auto
+
+      - name: Bump portable formulae
+        if: ${{ !inputs.dry_run && steps.portables.outputs.list != '' }}
+        env:
+          HOMEBREW_DEVELOPER: "1"
+          HOMEBREW_GITHUB_API_TOKEN: ${{ steps.app-token.outputs.token }}
+          HOMEBREW_TEST_BOT_AUTOBUMP: "1"
+          PORTABLES: ${{ steps.portables.outputs.list }}
+        run: brew bump --no-fork --open-pr --formulae $PORTABLES
