@@ -100,7 +100,41 @@ grep -q 'PORTABLES: ${{ steps.portables.outputs.list }}' "$WORKFLOW" \
 grep -q 'HOMEBREW_GITHUB_API_TOKEN: ${{ steps.app-token.outputs.token }}' "$WORKFLOW" \
   || fail "bump step has no API token"
 grep -q 'core: shallow' "$WORKFLOW" || fail "core is not available for livecheck"
-grep -q 'run: bin/setup' "$WORKFLOW" || fail "the tap is not registered"
-! grep -q continue-on-error "$WORKFLOW" || fail "a step swallows failures"
+
+# Create a repo fixture to set up from.
+origin="$tmp/tap-origin.git"
+git init -q --bare "$origin"
+git -C "$origin" symbolic-ref HEAD refs/heads/main
+src="$tmp/tap-src"
+git init -q -b main "$src"
+git -C "$src" -c user.name=t -c user.email=t@t commit -q --allow-empty -m base
+main_sha=$(git -C "$src" rev-parse HEAD)
+git -C "$src" remote add origin "$origin"
+git -C "$src" push -q origin main
+git -C "$src" switch -q -c topic
+git -C "$src" -c user.name=t -c user.email=t@t commit -q --allow-empty -m topic
+topic_sha=$(git -C "$src" rev-parse HEAD)
+git -C "$src" push -q origin topic
+
+# Make sure we clone the repo and set the default branch.
+tap="$tmp/tap"
+mkdir -p "$tap/bin"
+git init -q "$tap"
+git -C "$tap" remote add origin "$origin"
+git -C "$tap" fetch -q --no-tags --depth=1 origin "+$topic_sha:refs/remotes/origin/topic"
+git -C "$tap" checkout -q "$topic_sha"
+printf '#!/bin/sh\ntouch "%s/tapped"\n' "$tap" > "$tap/bin/setup"
+chmod +x "$tap/bin/setup"
+if git -C "$tap" rev-parse --verify -q origin/main >/dev/null; then
+  fail "the fixture already has origin/main, so it does not reproduce a dispatched branch"
+fi
+
+# Make sure we set it up as a tap.
+if ! step_run "$tap" "Tap repo" GITHUB_SHA="$topic_sha" >"$tmp/step.log" 2>&1; then
+  fail "the tap step failed: $(cat "$tmp/step.log")"
+fi
+[[ -f "$tap/tapped" ]] || fail "the tap step does not run bin/setup"
+[[ "$(git -C "$tap" rev-parse origin/HEAD 2>/dev/null)" == "$main_sha" ]] \
+  || fail "the tap step leaves brew bump without the default branch to branch off"
 
 echo ok

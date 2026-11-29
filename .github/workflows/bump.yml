@@ -127,7 +127,11 @@ jobs:
 
       - name: Tap repo
         if: ${{ steps.portables.outputs.list != '' }}
-        run: bin/setup
+        run: |
+            bin/setup
+            # brew would do this if our tap was named homebrew-rv-ruby, but it's not
+            git fetch --quiet --tags origin "$GITHUB_SHA" '+refs/heads/*:refs/remotes/origin/*'
+            git remote set-head origin --auto
 
       - name: Bump portable formulae
         if: ${{ !inputs.dry_run && steps.portables.outputs.list != '' }}
