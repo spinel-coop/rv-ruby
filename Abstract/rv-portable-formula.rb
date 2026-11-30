@@ -69,7 +69,7 @@ module RvPortableFormulaMixin
   end
 
   def test
-    %x{#{HOMEBREW_BREW_FILE} trust --formula #{full_name}}
+    %x{#{HOMEBREW_BREW_FILE} help trust >/dev/null 2>&1 && #{HOMEBREW_BREW_FILE} trust --formula #{full_name}}
     linkage = shell_output("#{HOMEBREW_BREW_FILE} linkage #{full_name}")
     homebrew_libraries = linkage[/^Homebrew libraries:\n((?:  .*\n)*)/, 1].to_s.lines.map(&:strip)
     # Libraries shipped inside our own keg (e.g. the ASan runtime) keep it self-contained.
