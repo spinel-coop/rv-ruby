@@ -158,7 +158,9 @@ jobs:
           echo "/home/linuxbrew/.linuxbrew/bin" >> $GITHUB_PATH
           eval "$(/home/linuxbrew/.linuxbrew/bin/brew shellenv)"
           brew tap ${{ github.repository }} .
-          brew trust ${{ github.repository }}
+          if brew help trust >/dev/null 2>&1; then
+            brew trust ${{ github.repository }}
+          fi
 
       - name: Checkout branch
         run: git checkout "${GITHUB_REF_NAME}"
