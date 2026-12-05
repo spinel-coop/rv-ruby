@@ -80,9 +80,24 @@ jobs:
       - name: Tap repo
         run: bin/setup
 
+      - name: Cache the Rust toolchain
+        if: ${{ !startsWith(matrix.runner, 'namespace-profile-') }}
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /tmp/rustup
+          key: rustup-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Abstract/rv-ruby*.rb') }}
+          restore-keys: rustup-${{ runner.os }}-${{ runner.arch }}-
+      - name: Cache the Rust toolchain (Namespace)
+        if: ${{ startsWith(matrix.runner, 'namespace-profile-') }}
+        uses: namespacelabs/nscloud-cache-action@1124a6f3ce44e5cf84cc22111530961f4d2a15f9 # v1.7.0
+        with:
+          path: /tmp/rustup
+
       - name: Build rv Ruby
         env:
           HOMEBREW_NO_INSTALL_CLEANUP: 1
+          HOMEBREW_RUSTUP_HOME: /tmp/rustup
+          RUSTUP_HOME: /tmp/rustup
           SETUP_RUBY_PREFIX: ${{ steps.setup-ruby.outputs.ruby-prefix }}
           FORMULA: ${{ inputs.formula }}
           SANITIZERS: ${{ inputs.sanitizers }}
