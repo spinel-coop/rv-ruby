@@ -40,7 +40,15 @@ module RvRubySanitizers
   # Any clang >= 18 on Linux works, but Apple clang emits an Apple-specific ASan version check
   # that the LLVM runtime doesn't export, so macOS keeps Homebrew's LLVM clang (`brew install llvm`).
   def fix_sanitizer_rbconfig(rbconfig)
-    inreplace rbconfig, "#{sanitizer_llvm.opt_bin}/", "" if OS.linux?
+    return unless OS.linux?
+
+    # Make sure rbconfig points to a generic llvm binary, not the exact one it built on
+    inreplace rbconfig, "#{sanitizer_llvm.opt_bin}/", ""
+
+    # Remove the -std option added by sanitizer builds, since old clang doesn't support it
+    inreplace rbconfig do |s|
+      s.gsub!(/(CONFIG\["CC"\] = "[^"]*) -std=[^ "]+([^"]*")/, '\\1\\2')
+    end
   end
 
   # On Linux the sanitizer runtimes are linked statically into `ruby`. macOS only has a dynamic
