@@ -3,9 +3,9 @@ require File.expand_path("../Abstract/rv-portable-formula", __dir__)
 class RvPortableOpenssl < RvPortableFormula
   desc "Cryptography and SSL/TLS Toolkit"
   homepage "https://openssl.org/"
-  url "https://github.com/openssl/openssl/releases/download/openssl-3.6.2/openssl-3.6.2.tar.gz"
-  mirror "https://www.openssl.org/source/openssl-3.6.2.tar.gz"
-  sha256 "aaf51a1fe064384f811daeaeb4ec4dce7340ec8bd893027eee676af31e83a04f"
+  url "https://github.com/openssl/openssl/releases/download/openssl-4.0.3/openssl-4.0.3.tar.gz"
+  mirror "https://www.openssl.org/source/openssl-4.0.3.tar.gz"
+  sha256 "325b5c806167c13b40b1ffeadfe0248197c00eccc4cf123ec1e28d2d2fd216d9"
   license "Apache-2.0"
 
   livecheck do
@@ -27,8 +27,8 @@ class RvPortableOpenssl < RvPortableFormula
 
   resource "cacert" do
     # https://curl.se/docs/caextract.html
-    url "https://curl.se/ca/cacert-2026-03-19.pem"
-    sha256 "b6e66569cc3d438dd5abe514d0df50005d570bfc96c14dca8f768d020cb96171"
+    url "https://curl.se/ca/cacert-2026-11-05.pem"
+    sha256 "427c064216761a1e72a8b30f0d954d08cb6e4435a82091fb865afd20c8497285"
 
     livecheck do
       url "https://curl.se/docs/caextract.html"

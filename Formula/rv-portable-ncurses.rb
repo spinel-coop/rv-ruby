@@ -3,10 +3,10 @@ require File.expand_path("../Abstract/rv-portable-formula", __dir__)
 class RvPortableNcurses < RvPortableFormula
   desc "Text-based UI library"
   homepage "https://invisible-island.net/ncurses/announce.html"
-  url "https://ftp.gnu.org/gnu/ncurses/ncurses-6.3.tar.gz"
-  mirror "https://invisible-mirror.net/archives/ncurses/ncurses-6.3.tar.gz"
-  mirror "https://ftpmirror.gnu.org/ncurses/ncurses-6.3.tar.gz"
-  sha256 "97fc51ac2b085d4cde31ef4d2c3122c21abc217e9090a43a30fc5ec21684e059"
+  url "https://ftp.gnu.org/gnu/ncurses/ncurses-6.6.tar.gz"
+  mirror "https://invisible-mirror.net/archives/ncurses/ncurses-6.6.tar.gz"
+  mirror "https://ftpmirror.gnu.org/ncurses/ncurses-6.6.tar.gz"
+  sha256 "355b4cbbed880b0381a04c46617b7656e362585d52e9cf84a67e2009b749ff11"
   license "MIT"
 
   depends_on "pkg-config" => :build
