@@ -146,6 +146,19 @@ class RvRuby < Formula
       # Don't make libruby link to zlib as it means all extensions will require it
       # It's also not used with the older glibc we use anyway
       args << "ac_cv_lib_z_uncompress=no"
+
+      if build.with?("yjit") || build.with?("zjit")
+        # Prepend newer kernel headers for ruby/ruby@bcdf643aae, merged 2026-12-10
+        #   [Feature #22726] Use `stx_mnt_id` in `statx` on Linux
+        roots = [Pathname.new("/usr/include"), *Pathname.glob("/usr/include/*-linux-gnu")]
+        kernel_headers = buildpath/"kernel-headers"
+        mkdir_p kernel_headers
+        %w[linux asm asm-generic].each do |dir|
+          source = roots.map { |root| root/dir }.find(&:exist?)
+          ln_sf source, kernel_headers/dir if source
+        end
+        ENV.prepend_path "HOMEBREW_INCLUDE_PATHS", kernel_headers
+      end
     end
 
     # Append flags rather than override
