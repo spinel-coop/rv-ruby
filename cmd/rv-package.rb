@@ -49,7 +49,9 @@ module Homebrew
       sig { override.void }
       def run
         ENV["HOMEBREW_DEVELOPER"] = "1"
-        ENV["HOMEBREW_RUSTUP_HOME"] = ENV["RUSTUP_HOME"] = (HOMEBREW_TEMP/"rustup").to_s
+        rustup_home = ENV.fetch("HOMEBREW_RUSTUP_HOME") { (HOMEBREW_TEMP/"rustup").to_s }
+        ENV["HOMEBREW_RUSTUP_HOME"] = ENV["RUSTUP_HOME"] = rustup_home
+
         # Keep llvm etc installed for use during ASAN builds
         ENV["HOMEBREW_NO_AUTOREMOVE"] = "1" if args.with_sanitizers?
 
