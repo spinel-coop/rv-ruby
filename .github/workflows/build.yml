@@ -34,10 +34,13 @@ jobs:
   build:
     strategy:
       matrix:
-        runner:
-          - namespace-profile-ruby-macos-arm
-          - namespace-profile-ruby-linux-x86
-          - namespace-profile-ruby-linux-arm
+        include:
+          - platform: macos-arm
+            runner: namespace-profile-ruby-macos-arm
+          - platform: linux-x86
+            runner: namespace-profile-ruby-linux-x86
+          - platform: linux-arm
+            runner: namespace-profile-ruby-linux-arm
       fail-fast: false
     runs-on: ${{ matrix.runner }}
     steps:
@@ -86,14 +89,6 @@ jobs:
           echo "HOMEBREW_RUSTUP_HOME=${cache_path}/homebrew/rustup" >> "$GITHUB_ENV"
           echo "RUSTUP_HOME=${cache_path}/homebrew/rustup" >> "$GITHUB_ENV"
 
-      - name: GHA cache for the Homebrew and Rust cache dir
-        if: ${{ !startsWith(matrix.runner, 'namespace-profile-') }}
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: /tmp/homebrew
-          key: brew-${{ runner.os }}-${{ runner.arch }}
-          restore-keys: brew-${{ runner.os }}-${{ runner.arch }}-
-
       - name: Build rv Ruby
         env:
           SETUP_RUBY_PREFIX: ${{ steps.setup-ruby.outputs.ruby-prefix }}
@@ -115,7 +110,7 @@ jobs:
       - name: Upload rv Ruby
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: ${{ inputs.formula }}_${{ matrix.runner }}${{ inputs.sanitizers && '_asan_ubsan' || '' }}
+          name: ${{ inputs.formula }}_${{ matrix.platform }}${{ inputs.sanitizers && '_asan_ubsan' || '' }}
           path: ${{ github.workspace }}/rubies
 
       - name: Generate build attestation

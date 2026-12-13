@@ -40,7 +40,6 @@ concurrency:
 
 jobs:
   setup:
-    # rv-ruby-dev was a mirror of this repo, and must not release anything of its own
     if: ${{ github.event_name != 'push' || github.repository == 'spinel-coop/rv-ruby' }}
     runs-on: namespace-profile-ruby-linux-x86
     outputs:
