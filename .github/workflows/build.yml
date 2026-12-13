@@ -86,14 +86,6 @@ jobs:
           echo "HOMEBREW_RUSTUP_HOME=${cache_path}/homebrew/rustup" >> "$GITHUB_ENV"
           echo "RUSTUP_HOME=${cache_path}/homebrew/rustup" >> "$GITHUB_ENV"
 
-      - name: GHA cache for the Homebrew and Rust cache dir
-        if: ${{ !startsWith(matrix.runner, 'namespace-profile-') }}
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: /tmp/homebrew
-          key: brew-${{ runner.os }}-${{ runner.arch }}
-          restore-keys: brew-${{ runner.os }}-${{ runner.arch }}-
-
       - name: Build rv Ruby
         env:
           SETUP_RUBY_PREFIX: ${{ steps.setup-ruby.outputs.ruby-prefix }}
