@@ -93,6 +93,7 @@ class RvBumpTest < Minitest::Test
       class RvRubyAT348 < RvRuby34
         url "https://cache.ruby-lang.org/pub/ruby/3.4/ruby-3.4.8.tar.gz"
         sha256 "#{sha256_for("3.4.8")}"
+        depends_on "rv-portable-openssl" => :build
       end
     RUBY
   end
@@ -107,6 +108,7 @@ class RvBumpTest < Minitest::Test
         url "https://cache.ruby-lang.org/pub/ruby/4.1/ruby-4.1.0-preview1.tar.gz"
         sha256 "#{sha256_for("4.1.0-preview1")}"
         version "4.1.0-preview1"
+        depends_on "rv-portable-openssl" => :build
       end
     RUBY
   end
