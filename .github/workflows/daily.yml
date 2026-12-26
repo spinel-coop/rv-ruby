@@ -14,5 +14,11 @@ jobs:
       attestations: write
     if: ${{ github.repository == 'spinel-coop/rv-ruby' }}
     uses: $/.github/workflows/release.yml
+    secrets:
+      RV_RUBY_ACCESS_KEY_ID: ${{ secrets.RV_RUBY_ACCESS_KEY_ID }}
+      RV_RUBY_SECRET_ACCESS_KEY: ${{ secrets.RV_RUBY_SECRET_ACCESS_KEY }}
+      FASTLY_API_TOKEN: ${{ secrets.FASTLY_API_TOKEN }}
+      RV_BOT_CLIENT_ID: ${{ secrets.RV_BOT_CLIENT_ID }}
+      RV_BOT_PRIVATE_KEY: ${{ secrets.RV_BOT_PRIVATE_KEY }}
     with:
       formula: rv-ruby-dev
