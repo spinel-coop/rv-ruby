@@ -76,13 +76,18 @@ class RvPortableOpenssl < RvPortableFormula
     # We however don't want to touch _other_ OpenSSL usages, so we change the variable name to differ.
     inreplace "include/internal/common.h", "\"SSL_CERT_FILE\"", "\"PORTABLE_RUBY_SSL_CERT_FILE\""
 
+    # glibc 2.25 and older define strncmp as a function-like macro, which the preprocessor
+    # expands before RESP() has a chance to turn it into two arguments. Fixed upstream in
+    # 4.1.2 (openssl/openssl#34131), so this only applies to the releases before that.
+    if version < "4.1.2"
+      inreplace "test/http_test.c",
+                "strncmp(sent + i, RESP(KEEP_ALIVE_HDR))",
+                "strncmp(sent + i, KEEP_ALIVE_HDR, sizeof(KEEP_ALIVE_HDR) - 1)"
+    end
+
     openssldir.mkpath
     system "perl", "./Configure", *(configure_args + arch_args)
     system "make"
-    # `test_quick_tserver` intermittently fails on CI.
-    # It has been reported upstream with no resolution in over a year, so we skip it.
-    system "make", "test", "TESTS=-test_quic_tserver"
-
     system "make", "install_dev"
 
     # Ruby doesn't support passing --static to pkg-config.

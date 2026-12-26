@@ -113,6 +113,7 @@ module RvBump
       class #{class_name(bump[:version])} < #{abstract.split("-").map(&:capitalize).join}
         url "#{bump[:url]}"
         sha256 "#{bump[:sha256]}"#{version}
+        depends_on "rv-portable-openssl" => :build
       end
     RUBY
   end
