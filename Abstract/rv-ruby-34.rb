@@ -32,7 +32,6 @@ class RvRuby34 < Formula
       depends_on "llvm" => :build if build.with? "sanitizers"
       depends_on "rustup" => :build unless build.without? "yjit"
       depends_on "pkgconf" => :build
-      depends_on "rv-portable-openssl" => :build
       depends_on "rv-portable-libyaml" => :build
 
       skip_clean "lib/ruby/gems"
