@@ -1,4 +1,4 @@
-require File.expand_path("../Abstract/rv-ruby", __dir__)
+require File.expand_path("../Abstract/rv-ruby-40", __dir__)
 
 class RvRubyAT350Preview1 < RvRuby
   url "https://cache.ruby-lang.org/pub/ruby/3.5/ruby-3.5.0-preview1.tar.gz"

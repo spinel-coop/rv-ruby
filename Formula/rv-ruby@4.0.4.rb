@@ -1,4 +1,4 @@
-require File.expand_path("../Abstract/rv-ruby", __dir__)
+require File.expand_path("../Abstract/rv-ruby-40", __dir__)
 
 class RvRubyAT404 < RvRuby40
   url "https://cache.ruby-lang.org/pub/ruby/4.0/ruby-4.0.4.tar.gz"
