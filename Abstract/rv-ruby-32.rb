@@ -29,7 +29,6 @@ class RvRuby32 < Formula
 
       depends_on "rustup" => :build unless build.without? "yjit"
       depends_on "pkgconf" => :build
-      depends_on "rv-portable-openssl" => :build
       depends_on "rv-portable-libyaml" => :build
 
       skip_clean "lib/ruby/gems"
@@ -99,7 +98,7 @@ class RvRuby32 < Formula
 
     dep_names = deps.map(&:name)
     libyaml = Formula["rv-portable-libyaml"]
-    openssl = Formula["rv-portable-openssl"]
+    openssl = Formula[dep_names.find { |name| name.start_with?("rv-portable-openssl") }]
 
     args = %W[
       --prefix=#{prefix}

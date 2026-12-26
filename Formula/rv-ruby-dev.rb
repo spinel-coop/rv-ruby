@@ -4,6 +4,7 @@ class RvRubyDev < RvRuby
   head "https://github.com/ruby/ruby.git", branch: "master"
 
   depends_on "autoconf" => :build
+  depends_on "rv-portable-openssl" => :build
 
   def install
     system "./autogen.sh"
