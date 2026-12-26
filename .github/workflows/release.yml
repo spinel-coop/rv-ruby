@@ -16,6 +16,17 @@ on:
         required: false
         type: boolean
         default: false
+    secrets:
+      RV_RUBY_ACCESS_KEY_ID:
+        required: true
+      RV_RUBY_SECRET_ACCESS_KEY:
+        required: true
+      FASTLY_API_TOKEN:
+        required: true
+      RV_BOT_CLIENT_ID:
+        required: true
+      RV_BOT_PRIVATE_KEY:
+        required: true
   workflow_dispatch:
     inputs:
       formula:
