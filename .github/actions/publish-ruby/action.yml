@@ -95,6 +95,7 @@ runs:
     # Versions of rv from before rv.dev/ruby install from the latest GitHub release.
     # This one release holds every ruby, and is only ever added to.
     - name: Add rubies to the rubies release
+      shell: bash
       env:
         GITHUB_TOKEN: ${{ steps.app-token.outputs.token }}
       run: |
@@ -127,6 +128,7 @@ runs:
       env:
         GITHUB_TOKEN: ${{ steps.dev-app-token.outputs.token }}
         DEV_REPOSITORY: ${{ github.repository_owner }}/rv-ruby-dev
+      shell: bash
       run: |
         if ! gh release view daily --repo "$DEV_REPOSITORY" >/dev/null 2>&1; then
           gh release create daily --repo "$DEV_REPOSITORY" --title daily \
