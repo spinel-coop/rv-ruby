@@ -1,20 +1,34 @@
 name: Publish a ruby build
 description: Uploads one platform's ruby to the bucket and releases, and regenerates the index.
 
-secrets:
-  RV_RUBY_ACCESS_KEY_ID:
+inputs:
+  bucket:
+    description: The bucket to publish to
     required: true
-  RV_RUBY_SECRET_ACCESS_KEY:
+  region:
+    description: The Fastly Object Storage region of the bucket
     required: true
-  FASTLY_API_TOKEN:
+  access-key-id:
     required: true
-  RV_BOT_CLIENT_ID:
+  secret-access-key:
     required: true
-  RV_BOT_PRIVATE_KEY:
+  fastly-api-token:
+    required: true
+  fastly-service-id:
+    required: true
+  bot-client-id:
+    required: true
+  bot-private-key:
     required: true
 
 runs:
   using: composite
+  env:
+    BUCKET: ${{ inputs.bucket }}
+    AWS_REGION: ${{ inputs.region }}
+    AWS_ENDPOINT_URL: https://${{ inputs.region }}.object.fastlystorage.app
+    AWS_REQUEST_CHECKSUM_CALCULATION: when_required
+    AWS_RESPONSE_CHECKSUM_VALIDATION: when_required
   steps:
     - uses: ruby/setup-ruby@d04e0ade5751d863a3a446549819cebffb0a6973 # v1.349.0
       with:
@@ -24,14 +38,8 @@ runs:
       id: build
       shell: bash
       env:
-        BUCKET: rv-ruby
-        AWS_ACCESS_KEY_ID: ${{ secrets.RV_RUBY_ACCESS_KEY_ID }}
-        AWS_SECRET_ACCESS_KEY: ${{ secrets.RV_RUBY_SECRET_ACCESS_KEY }}
-        AWS_REGION: ${{ vars.RV_RUBY_REGION }}
-        AWS_ENDPOINT_URL: https://${{ vars.RV_RUBY_REGION }}.object.fastlystorage.app
-        # Fastly Object Storage doesn't take the checksums newer versions of the AWS CLI send by default
-        AWS_REQUEST_CHECKSUM_CALCULATION: when_required
-        AWS_RESPONSE_CHECKSUM_VALIDATION: when_required
+        AWS_ACCESS_KEY_ID: ${{ inputs.access-key-id }}
+        AWS_SECRET_ACCESS_KEY: ${{ inputs.secret-access-key }}
       run: |
         build=$(tools/publish build --bucket="$BUCKET" --date="$(date +%Y%m%d)" rubies)
         echo "build_id=$build" >> "$GITHUB_OUTPUT"
@@ -63,28 +71,22 @@ runs:
     - name: Upload rubies to the bucket
       shell: bash
       env:
-        BUCKET: rv-ruby
-        AWS_ACCESS_KEY_ID: ${{ secrets.RV_RUBY_ACCESS_KEY_ID }}
-        AWS_SECRET_ACCESS_KEY: ${{ secrets.RV_RUBY_SECRET_ACCESS_KEY }}
-        AWS_REGION: ${{ vars.RV_RUBY_REGION }}
-        AWS_ENDPOINT_URL: https://${{ vars.RV_RUBY_REGION }}.object.fastlystorage.app
-        # Fastly Object Storage doesn't take the checksums newer versions of the AWS CLI send by default
-        AWS_REQUEST_CHECKSUM_CALCULATION: when_required
-        AWS_RESPONSE_CHECKSUM_VALIDATION: when_required
+        AWS_ACCESS_KEY_ID: ${{ inputs.access-key-id }}
+        AWS_SECRET_ACCESS_KEY: ${{ inputs.secret-access-key }}
       run: tools/publish upload --bucket="$BUCKET" --build="$BUILD" rubies
 
     - uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
       id: app-token
       with:
-        client-id: ${{ secrets.RV_BOT_CLIENT_ID }}
-        private-key: ${{ secrets.RV_BOT_PRIVATE_KEY }}
+        client-id: ${{ inputs.bot-client-id }}
+        private-key: ${{ inputs.bot-private-key }}
         permission-contents: write
 
     - name: Publish the index
       uses: $/.github/actions/publish-index
-      secrets:
-        AWS_ACCESS_KEY_ID: ${{ secrets.RV_RUBY_ACCESS_KEY_ID }}
-        AWS_SECRET_ACCESS_KEY: ${{ secrets.RV_RUBY_SECRET_ACCESS_KEY }}
+      env:
+        AWS_ACCESS_KEY_ID: ${{ inputs.access-key-id }}
+        AWS_SECRET_ACCESS_KEY: ${{ inputs.secret-access-key }}
       with:
         bucket: rv-ruby
         fastly-api-token: ${{ secrets.FASTLY_API_TOKEN }}
@@ -116,8 +118,8 @@ runs:
       id: dev-app-token
       if: ${{ hashFiles('rubies/ruby-dev.*.tar.gz') != '' }}
       with:
-        client-id: ${{ secrets.RV_BOT_CLIENT_ID }}
-        private-key: ${{ secrets.RV_BOT_PRIVATE_KEY }}
+        client-id: ${{ inputs.bot-client-id }}
+        private-key: ${{ inputs.bot-private-key }}
         owner: ${{ github.repository_owner }}
         repositories: rv-ruby-dev
         permission-contents: write

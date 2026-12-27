@@ -154,13 +154,6 @@ jobs:
         uses: $/.github/actions/publish-ruby
         with:
           bucket: rv-ruby
-        secrets:
-          RV_RUBY_ACCESS_KEY_ID: ${{ secrets.RV_RUBY_ACCESS_KEY_ID }}
-          RV_RUBY_SECRET_ACCESS_KEY: ${{ secrets.RV_RUBY_SECRET_ACCESS_KEY }}
-          FASTLY_API_TOKEN: ${{ secrets.FASTLY_API_TOKEN }}
-          RV_BOT_CLIENT_ID: ${{ secrets.RV_BOT_CLIENT_ID }}
-          RV_BOT_PRIVATE_KEY: ${{ secrets.RV_BOT_PRIVATE_KEY }}
-
           region: ${{ vars.RV_RUBY_REGION }}
           access-key-id: ${{ secrets.RV_RUBY_ACCESS_KEY_ID }}
           secret-access-key: ${{ secrets.RV_RUBY_SECRET_ACCESS_KEY }}
