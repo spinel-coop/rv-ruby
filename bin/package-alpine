@@ -74,7 +74,7 @@ done
 for dir in /usr/include/yaml.h /usr/include/zlib.h \
            /usr/include/zconf.h /usr/include/openssl /usr/include/readline /usr/include/gdbm.h; do
   if [ -e "$dir" ]; then
-    cp -r "$dir" "${STATIC_DIR}/include/"
+    cp -R "$dir" "${STATIC_DIR}/include/"
   fi
 done
 
