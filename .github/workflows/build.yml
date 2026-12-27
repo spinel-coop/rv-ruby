@@ -20,11 +20,28 @@ on:
         required: false
         type: boolean
         default: false
+      publish:
+        description: "Publish each platform's ruby as it finishes building"
+        required: false
+        type: boolean
+        default: false
+    secrets:
+      RV_RUBY_ACCESS_KEY_ID:
+        required: false
+      RV_RUBY_SECRET_ACCESS_KEY:
+        required: false
+      FASTLY_API_TOKEN:
+        required: false
+      RV_BOT_CLIENT_ID:
+        required: false
+      RV_BOT_PRIVATE_KEY:
+        required: false
 
 permissions:
+  attestations: write
   contents: read
   id-token: write
-  attestations: write
+  packages: write
 
 env:
   HOMEBREW_DEVELOPER: 1
@@ -118,7 +135,7 @@ jobs:
         with:
           subject-path: rubies/*.tar.gz
 
-      - name: Test Portable Ruby
+      - name: Test rv Ruby
         env:
           FORMULA: ${{ inputs.formula }}
         run: |
@@ -131,3 +148,23 @@ jobs:
             ruby --version --yjit
             ruby -r debug -r bigdecimal -r json -r yaml -r reline -e "true"
           fi
+
+      - name: Publish rv Ruby
+        if: ${{ inputs.publish }}
+        uses: $/.github/actions/publish-ruby
+        with:
+          bucket: rv-ruby
+        secrets:
+          RV_RUBY_ACCESS_KEY_ID: ${{ secrets.RV_RUBY_ACCESS_KEY_ID }}
+          RV_RUBY_SECRET_ACCESS_KEY: ${{ secrets.RV_RUBY_SECRET_ACCESS_KEY }}
+          FASTLY_API_TOKEN: ${{ secrets.FASTLY_API_TOKEN }}
+          RV_BOT_CLIENT_ID: ${{ secrets.RV_BOT_CLIENT_ID }}
+          RV_BOT_PRIVATE_KEY: ${{ secrets.RV_BOT_PRIVATE_KEY }}
+
+          region: ${{ vars.RV_RUBY_REGION }}
+          access-key-id: ${{ secrets.RV_RUBY_ACCESS_KEY_ID }}
+          secret-access-key: ${{ secrets.RV_RUBY_SECRET_ACCESS_KEY }}
+          fastly-api-token: ${{ secrets.FASTLY_API_TOKEN }}
+          fastly-service-id: ${{ vars.FASTLY_SERVICE_ID }}
+          bot-client-id: ${{ secrets.RV_BOT_CLIENT_ID }}
+          bot-private-key: ${{ secrets.RV_BOT_PRIVATE_KEY }}

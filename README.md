@@ -38,7 +38,7 @@ It then regenerates the index that `rv` reads with `tools/index`, and adds the s
 
 You can also dispatch the workflow yourself. Set `formula` to build only the rubies whose name contains it.
 
-A build that fails doesn't hold back the others. The workflow publishes every ruby that was built, and then fails, so the run is red until the build that failed is fixed and released again.
+The workflow publishes every ruby as it is built. Any failed builds fail the final job, so the run is red until the build that failed is fixed and released again.
 
 The [daily workflow](https://github.com/spinel-coop/rv-ruby/actions/workflows/daily.yml) publishes `ruby-dev` from Ruby's master branch the same way. It also adds the tarballs to the `daily` release of [rv-ruby-dev](https://github.com/spinel-coop/rv-ruby-dev), which is where older versions of `rv` look for it.
 

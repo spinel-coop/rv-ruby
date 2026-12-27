@@ -12,6 +12,22 @@ on:
       formula:
         required: true
         type: string
+      publish:
+        description: "Publish each arch's ruby as it finishes building"
+        required: false
+        type: boolean
+        default: false
+    secrets:
+      RV_RUBY_ACCESS_KEY_ID:
+        required: false
+      RV_RUBY_SECRET_ACCESS_KEY:
+        required: false
+      FASTLY_API_TOKEN:
+        required: false
+      RV_BOT_CLIENT_ID:
+        required: false
+      RV_BOT_PRIVATE_KEY:
+        required: false
 
 env:
   # Pinned, not :latest — the Alpine version determines the minimum Alpine
@@ -22,9 +38,10 @@ env:
   ALPINE_IMAGE: alpine:3.21
 
 permissions:
+  attestations: write
   contents: read
   id-token: write
-  attestations: write
+  packages: write
 
 jobs:
   build:
@@ -84,3 +101,16 @@ jobs:
             ruby -e "puts Gem.default_dir"
             echo "All extension tests passed."
           '
+
+      - name: Publish rv Ruby
+        if: ${{ inputs.publish }}
+        uses: $/.github/actions/publish-ruby
+        with:
+          bucket: rv-ruby
+          region: ${{ vars.RV_RUBY_REGION }}
+          access-key-id: ${{ secrets.RV_RUBY_ACCESS_KEY_ID }}
+          secret-access-key: ${{ secrets.RV_RUBY_SECRET_ACCESS_KEY }}
+          fastly-api-token: ${{ secrets.FASTLY_API_TOKEN }}
+          fastly-service-id: ${{ vars.FASTLY_SERVICE_ID }}
+          bot-client-id: ${{ secrets.RV_BOT_CLIENT_ID }}
+          bot-private-key: ${{ secrets.RV_BOT_PRIVATE_KEY }}
