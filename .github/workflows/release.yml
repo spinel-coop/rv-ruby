@@ -204,7 +204,7 @@ jobs:
         run: |
           # this release keeps the names the tarballs were built with, which older versions of rv ask for
           tools/publish release-sums index/v1/SHA256SUMS > SHA256SUMS
-          if [[ -n "$(cat SHA256SUMS)" ]]; then
+          if [[ -s SHA256SUMS ]]; then
             gh release upload rubies SHA256SUMS --clobber
           fi
 
