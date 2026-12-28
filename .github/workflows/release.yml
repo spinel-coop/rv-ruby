@@ -206,11 +206,6 @@ jobs:
           tools/publish release-sums index/v1/SHA256SUMS > SHA256SUMS
           gh release upload rubies SHA256SUMS --clobber
 
-      - name: Generate release artifact provenance attestations
-        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
-        with:
-          subject-checksums: rubies/SHA256SUMS
-
       # A newer release would become the latest one, and those versions of rv would stop seeing most rubies
       - name: Check that rubies is the newest release
         env:
