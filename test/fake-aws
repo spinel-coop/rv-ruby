@@ -1,0 +1,50 @@
+#!/usr/bin/env ruby
+# frozen_string_literal: true
+
+# A stand-in for the aws CLI that keeps a bucket in the directory named by FAKE_BUCKET.
+# Tests put this on PATH as `aws`.
+require "fileutils"
+require "json"
+require "time"
+
+BUCKET = ENV.fetch("FAKE_BUCKET")
+
+def local(url)
+  _, key = url.delete_prefix("s3://").split("/", 2)
+  File.join(BUCKET, key.to_s)
+end
+
+def objects
+  Dir.glob("**/*", base: BUCKET).sort.select { |key| File.file?(File.join(BUCKET, key)) }
+end
+
+case ARGV[0, 2].join(" ")
+when "s3api list-objects-v2"
+  if ARGV.include?("Contents[].[Key]")
+    puts objects
+  else
+    puts JSON.generate(objects.map do |key|
+      path = File.join(BUCKET, key)
+      { key: key, size: File.size(path), modified: File.mtime(path).utc.iso8601 }
+    end)
+  end
+when "s3 sync"
+  FileUtils.mkdir_p(ARGV[3])
+  FileUtils.cp_r(File.join(local(ARGV[2]), "."), ARGV[3]) if File.directory?(local(ARGV[2]))
+when "s3 cp"
+  if ARGV[3] == "-"
+    path = local(ARGV[2])
+    unless File.file?(path)
+      warn "fatal error: An error occurred (404) when calling the HeadObject operation: Not Found"
+      exit 1
+    end
+    $stdout.write(File.read(path))
+  else
+    path = local(ARGV[3])
+    FileUtils.mkdir_p(File.dirname(path))
+    FileUtils.cp(ARGV[2], path)
+  end
+else
+  warn "fake aws: #{ARGV.join(" ")}"
+  exit 1
+end

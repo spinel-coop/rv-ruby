@@ -3,6 +3,7 @@
 
 require "minitest/autorun"
 require "digest"
+require "json"
 require "stringio"
 require "tmpdir"
 
@@ -96,17 +97,14 @@ class PublishTest < Minitest::Test
     assert_nil Publish.newest("3.4.12/20261015/ruby-3.4.12.macos-x86_64.tar.gz", keys)
   end
 
-  def test_build_then_upload
+  def test_upload_picks_the_build_id_and_uploads
     with_bucket do |dir, rubies|
       File.write(File.join(rubies, "ruby-3.4.13.ventura.tar.gz"), "a ruby")
       File.write(File.join(rubies, "ruby-3.4.13.ventura.json"), "{}")
       older = put(dir, "3.4.13/20261014/ruby-3.4.13.macos-x86_64.tar.gz", "an older ruby")
 
-      build = publish(dir, "build", "--date=20261014", rubies).chomp
-
-      assert_equal "20261014-2", build
       assert_equal "3.4.13/20261014-2/ruby-3.4.13.macos-x86_64.tar.gz\n",
-                   publish(dir, "upload", "--build=#{build}", rubies)
+                   publish(dir, "--date=20261014", rubies)
 
       uploaded = File.join(dir, "bucket/3.4.13/20261014-2/ruby-3.4.13.macos-x86_64.tar.gz")
 
@@ -124,22 +122,86 @@ class PublishTest < Minitest::Test
       File.write(File.join(rubies, "ruby-3.4.13.arm64_sonoma.tar.gz"), "another ruby")
       put(dir, "3.4.13/20261014/ruby-3.4.13.macos-x86_64.tar.gz", "a ruby")
 
-      build = publish(dir, "build", "--date=20261014", rubies).chomp
-
-      assert_equal "20261014-2", build
       assert_equal "3.4.13/20261014-2/ruby-3.4.13.macos-aarch64.tar.gz\n",
-                   publish(dir, "upload", "--build=#{build}", rubies)
+                   publish(dir, "--date=20261014", rubies)
       refute_path_exists File.join(dir, "bucket/3.4.13/20261014-2/ruby-3.4.13.macos-x86_64.tar.gz")
+    end
+  end
+
+  def test_upload_writes_a_manifest_of_what_it_published
+    with_bucket do |dir, rubies|
+      File.write(File.join(rubies, "ruby-3.4.13.ventura.tar.gz"), "a ruby")
+      manifest = File.join(dir, "published.json")
+
+      publish(dir, "--date=20261014", rubies)
+
+      assert_equal [{ "key"    => "3.4.13/20261014/ruby-3.4.13.macos-x86_64.tar.gz",
+                      "size"   => 6,
+                      "sha256" => Digest::SHA256.hexdigest("a ruby") }],
+                   JSON.parse(File.read(manifest))
+    end
+  end
+
+  def test_manifest_names_the_newest_key_when_it_skips_a_tarball
+    with_bucket do |dir, rubies|
+      File.write(File.join(rubies, "ruby-3.4.13.ventura.tar.gz"), "a ruby")
+      put(dir, "3.4.13/20261014/ruby-3.4.13.macos-x86_64.tar.gz", "a ruby")
+      manifest = File.join(dir, "published.json")
+
+      publish(dir, "--date=20261014", rubies)
+
+      assert_equal [{ "key"    => "3.4.13/20261014/ruby-3.4.13.macos-x86_64.tar.gz",
+                      "size"   => 6,
+                      "sha256" => Digest::SHA256.hexdigest("a ruby") }],
+                   JSON.parse(File.read(manifest))
+      refute_path_exists File.join(dir, "bucket/3.4.13/20261014-2/ruby-3.4.13.macos-x86_64.tar.gz")
+    end
+  end
+
+  def test_manifest_includes_a_sanitizer_build
+    with_bucket do |dir, rubies|
+      File.write(File.join(rubies, "ruby-4.0.9.arm64_sonoma.asan_ubsan.tar.gz"), "a ruby")
+      manifest = File.join(dir, "published.json")
+
+      publish(dir, "--date=20261014", rubies)
+
+      assert_equal ["4.0.9/20261014/ruby-4.0.9.macos-aarch64.asan_ubsan.tar.gz"],
+                   JSON.parse(File.read(manifest)).map { |record| record["key"] }
+    end
+  end
+
+  # What a build that produced nothing, like rv-ruby-dev on Alpine, leaves behind.
+  def test_says_so_when_there_is_nothing_to_publish
+    with_bucket do |dir, rubies|
+      _, err = capture_io do
+        assert_raises(SystemExit) { publish(dir, "--date=20261014", rubies) }
+      end
+
+      assert_match "no ruby tarballs in #{rubies}", err
+    end
+  end
+
+  def test_requires_a_known_command
+    with_bucket do |dir, rubies|
+      File.write(File.join(rubies, "ruby-3.4.13.ventura.tar.gz"), "a ruby")
+
+      assert_raises(SystemExit) do
+        capture_io { Publish.run(["--bucket=rv-ruby", "--date=20261014", rubies]) }
+      end
+      assert_raises(SystemExit) do
+        capture_io { Publish.run(["publish", "--bucket=rv-ruby", "--date=20261014", rubies]) }
+      end
     end
   end
 
   private
 
+  # Runs an upload from dir, where it writes published.json.
   def publish(dir, *args)
     out = StringIO.new
     path = ENV.fetch("PATH")
     ENV["PATH"] = "#{dir}:#{path}"
-    Publish.run([*args, "--bucket=rv-ruby"], out: out)
+    Dir.chdir(dir) { Publish.run(["upload", *args, "--bucket=rv-ruby"], out: out) }
     out.string
   ensure
     ENV["PATH"] = path
@@ -150,22 +212,12 @@ class PublishTest < Minitest::Test
     Dir.mktmpdir do |dir|
       rubies = File.join(dir, "rubies")
       FileUtils.mkdir_p([rubies, File.join(dir, "bucket")])
-      File.write(File.join(dir, "aws"), <<~SH, perm: 0755)
-        #!/bin/sh
-        cd "#{dir}/bucket"
-        case "$1 $2" in
-          "s3api list-objects-v2") find . -type f | sed "s|^./||" ;;
-          "s3 cp")
-            if [ "$4" = "-" ]; then
-              cat "${3#s3://rv-ruby/}"
-            else
-              mkdir -p "$(dirname "${4#s3://rv-ruby/}")" && cp "$3" "${4#s3://rv-ruby/}"
-            fi ;;
-          *) exit 1 ;;
-        esac
-      SH
-
+      FileUtils.cp(File.join(__dir__, "fake-aws"), File.join(dir, "aws"))
+      File.chmod(0755, File.join(dir, "aws"))
+      ENV["FAKE_BUCKET"] = File.join(dir, "bucket")
       yield dir, rubies
+    ensure
+      ENV.delete("FAKE_BUCKET")
     end
   end
 

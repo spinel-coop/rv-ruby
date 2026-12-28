@@ -1,5 +1,5 @@
 name: Publish a ruby build
-description: Uploads one platform's ruby to the bucket and releases, and regenerates the index.
+description: Uploads one platform's ruby to the bucket and releases, and merges it into the index.
 
 inputs:
   bucket:
@@ -60,7 +60,6 @@ runs:
     - name: Upload rubies to the bucket
       shell: bash
       env:
-        BUILD: ${{ steps.build.outputs.build_id }}
         BUCKET: ${{ inputs.bucket }}
         AWS_ACCESS_KEY_ID: ${{ inputs.access-key-id }}
         AWS_SECRET_ACCESS_KEY: ${{ inputs.secret-access-key }}
@@ -68,7 +67,7 @@ runs:
         AWS_ENDPOINT_URL: https://${{ inputs.region }}.object.fastlystorage.app
         AWS_REQUEST_CHECKSUM_CALCULATION: when_required
         AWS_RESPONSE_CHECKSUM_VALIDATION: when_required
-      run: tools/publish upload --bucket="$BUCKET" --build="$BUILD" rubies
+      run: tools/publish upload --bucket="$BUCKET" --date="$(date +%Y%m%d)" rubies
 
     - name: Publish the index
       uses: $/.github/actions/publish-index
@@ -113,9 +112,9 @@ runs:
         shopt -s nullglob
         files=(rubies/ruby-[0-9]*.tar.gz)
         if (( ${#files[@]} > 0 )); then
-          # this release keeps the names the tarballs were built with, which those versions of rv ask for
-          tools/publish release-sums index/v1/SHA256SUMS > SHA256SUMS
-          gh release upload rubies "${files[@]}" SHA256SUMS --clobber
+          # this release keeps the names the tarballs were built with, which those versions of rv ask for.
+          # release.yml's reconcile writes SHA256SUMS once every build is present.
+          gh release upload rubies "${files[@]}" --clobber
         fi
 
     - uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
