@@ -73,7 +73,6 @@ runs:
     - name: Publish the index
       uses: $/.github/actions/publish-index
       env:
-        BUCKET: ${{ inputs.bucket }}
         AWS_ACCESS_KEY_ID: ${{ inputs.access-key-id }}
         AWS_SECRET_ACCESS_KEY: ${{ inputs.secret-access-key }}
         AWS_REGION: ${{ inputs.region }}
@@ -81,9 +80,9 @@ runs:
         AWS_REQUEST_CHECKSUM_CALCULATION: when_required
         AWS_RESPONSE_CHECKSUM_VALIDATION: when_required
       with:
-        bucket: rv-ruby
-        fastly-api-token: ${{ inputs.FASTLY_API_TOKEN }}
-        fastly-service-id: ${{ inputs.FASTLY_SERVICE_ID }}
+        bucket: ${{ inputs.bucket }}
+        fastly-api-token: ${{ inputs.fastly-api-token }}
+        fastly-service-id: ${{ inputs.fastly-service-id }}
 
     ### BACKWARDS COMPATIBILITY FOR RV < 0.8
 
