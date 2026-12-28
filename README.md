@@ -30,19 +30,16 @@ To write the formula yourself, run `bin/rv-bump write`. Run `test/rv-bump-test` 
 ## How do I issue a new release
 
 [The release workflow](https://github.com/spinel-coop/rv-ruby/actions/workflows/release.yml) runs whenever a formula or abstract changes on `main`.
-It builds the rubies that were edited, or all of them when an abstract or a portable library changed, and uploads them to the bucket behind `https://rv.dev/ruby`. Each upload is kept under a build id, the date it was built, so a rebuild never replaces an earlier one. A second build on the same day gets an id ending in `-2`. A tarball that is the same as its newest build in the bucket isn't uploaded again, so re-running the failed jobs of a release only uploads the rubies that were missing.
 
-A tarball is built with a Homebrew bottle tag in its name, like `ruby-3.4.13.arm64_sonoma.tar.gz`. In the bucket it is named for the platform it runs on instead, like `ruby-3.4.13.macos-aarch64.tar.gz`, which is also what the index calls the platform.
+The release workflow builds ruby versions when their formula changes, or when dependencies have changed. Builds are numbered by the date they were created, with multiple builds on the same day getting a number after the date. The workflow publishes every ruby as it is built. Any failed builds fail the final job, so the run is red until the build that failed is fixed and released again.
 
-It then regenerates the index that `rv` reads with `tools/index`, and adds the same files to the [`rubies` release](https://github.com/spinel-coop/rv-ruby/releases/tag/rubies) for versions of `rv` that still install from GitHub. Those versions ask for a tarball by the name it was built with, so that release keeps those names.
-
-You can also dispatch the workflow yourself. Set `formula` to build only the rubies whose name contains it.
-
-The workflow publishes every ruby as it is built. Any failed builds fail the final job, so the run is red until the build that failed is fixed and released again.
+After building and publishing each ruby version, the workflow regenerates the index that `rv` reads with `tools/index`, and adds the same files to the [`rubies` release](https://github.com/spinel-coop/rv-ruby/releases/tag/rubies) for versions of `rv` that still install from GitHub. 
 
 The [daily workflow](https://github.com/spinel-coop/rv-ruby/actions/workflows/daily.yml) publishes `ruby-dev` from Ruby's master branch the same way. It also adds the tarballs to the `daily` release of [rv-ruby-dev](https://github.com/spinel-coop/rv-ruby-dev), which is where older versions of `rv` look for it.
 
 The workflow reads the `RV_RUBY_ACCESS_KEY_ID`, `RV_RUBY_SECRET_ACCESS_KEY`, `FASTLY_API_TOKEN`, `RV_BOT_CLIENT_ID` and `RV_BOT_PRIVATE_KEY` secrets, and the `RV_RUBY_REGION` and `FASTLY_SERVICE_ID` variables.
+
+You can also dispatch the workflow yourself. Set `formula` to build only the rubies whose name contains it.
 
 <details>
 <summary>Manual steps are documented below.</summary>
