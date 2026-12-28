@@ -138,7 +138,7 @@ runs:
       run: |
         if ! gh release view daily --repo "$DEV_REPOSITORY" >/dev/null 2>&1; then
           gh release create daily --repo "$DEV_REPOSITORY" --title daily \
-            --notes "Ruby master, built by spinel-coop/rv-ruby's daily workflow."
+            --notes "Ruby master, built by spinel-coop/rv-ruby's daily workflow." || true
         fi
         gh release upload daily rubies/ruby-dev.*.tar.gz --repo "$DEV_REPOSITORY" --clobber
         gh release edit daily --repo "$DEV_REPOSITORY" --latest
