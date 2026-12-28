@@ -114,8 +114,8 @@ runs:
         files=(rubies/ruby-[0-9]*.tar.gz)
         if (( ${#files[@]} > 0 )); then
           # this release keeps the names the tarballs were built with, which those versions of rv ask for
-          tools/publish release-sums index/v1/SHA256SUMS > rubies/SHA256SUMS
-          gh release upload rubies "${files[@]}" rubies/SHA256SUMS --clobber
+          tools/publish release-sums index/v1/SHA256SUMS > SHA256SUMS
+          gh release upload rubies "${files[@]}" SHA256SUMS --clobber
         fi
 
     - uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
