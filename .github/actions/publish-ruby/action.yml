@@ -23,12 +23,6 @@ inputs:
 
 runs:
   using: composite
-  env:
-    BUCKET: ${{ inputs.bucket }}
-    AWS_REGION: ${{ inputs.region }}
-    AWS_ENDPOINT_URL: https://${{ inputs.region }}.object.fastlystorage.app
-    AWS_REQUEST_CHECKSUM_CALCULATION: when_required
-    AWS_RESPONSE_CHECKSUM_VALIDATION: when_required
   steps:
     - uses: ruby/setup-ruby@d04e0ade5751d863a3a446549819cebffb0a6973 # v1.349.0
       with:
@@ -38,8 +32,13 @@ runs:
       id: build
       shell: bash
       env:
+        BUCKET: ${{ inputs.bucket }}
         AWS_ACCESS_KEY_ID: ${{ inputs.access-key-id }}
         AWS_SECRET_ACCESS_KEY: ${{ inputs.secret-access-key }}
+        AWS_REGION: ${{ inputs.region }}
+        AWS_ENDPOINT_URL: https://${{ inputs.region }}.object.fastlystorage.app
+        AWS_REQUEST_CHECKSUM_CALCULATION: when_required
+        AWS_RESPONSE_CHECKSUM_VALIDATION: when_required
       run: |
         build=$(tools/publish build --bucket="$BUCKET" --date="$(date +%Y%m%d)" rubies)
         echo "build_id=$build" >> "$GITHUB_OUTPUT"
@@ -58,6 +57,36 @@ runs:
           mv "$json.tmp" "$json"
         done
 
+    - name: Upload rubies to the bucket
+      shell: bash
+      env:
+        BUILD: ${{ steps.build.outputs.build_id }}
+        BUCKET: ${{ inputs.bucket }}
+        AWS_ACCESS_KEY_ID: ${{ inputs.access-key-id }}
+        AWS_SECRET_ACCESS_KEY: ${{ inputs.secret-access-key }}
+        AWS_REGION: ${{ inputs.region }}
+        AWS_ENDPOINT_URL: https://${{ inputs.region }}.object.fastlystorage.app
+        AWS_REQUEST_CHECKSUM_CALCULATION: when_required
+        AWS_RESPONSE_CHECKSUM_VALIDATION: when_required
+      run: tools/publish upload --bucket="$BUCKET" --build="$BUILD" rubies
+
+    - name: Publish the index
+      uses: $/.github/actions/publish-index
+      env:
+        BUCKET: ${{ inputs.bucket }}
+        AWS_ACCESS_KEY_ID: ${{ inputs.access-key-id }}
+        AWS_SECRET_ACCESS_KEY: ${{ inputs.secret-access-key }}
+        AWS_REGION: ${{ inputs.region }}
+        AWS_ENDPOINT_URL: https://${{ inputs.region }}.object.fastlystorage.app
+        AWS_REQUEST_CHECKSUM_CALCULATION: when_required
+        AWS_RESPONSE_CHECKSUM_VALIDATION: when_required
+      with:
+        bucket: rv-ruby
+        fastly-api-token: ${{ inputs.FASTLY_API_TOKEN }}
+        fastly-service-id: ${{ inputs.FASTLY_SERVICE_ID }}
+
+    ### BACKWARDS COMPATIBILITY FOR RV < 0.8
+
     - name: Upload to GitHub Packages
       if: ${{ hashFiles('rubies/ruby-*.json') != '' }}
       shell: bash
@@ -68,31 +97,12 @@ runs:
         cd rubies
         brew rv-upload --debug --root-url="https://ghcr.io/v2/${GITHUB_REPOSITORY,,}"
 
-    - name: Upload rubies to the bucket
-      shell: bash
-      env:
-        AWS_ACCESS_KEY_ID: ${{ inputs.access-key-id }}
-        AWS_SECRET_ACCESS_KEY: ${{ inputs.secret-access-key }}
-      run: tools/publish upload --bucket="$BUCKET" --build="$BUILD" rubies
-
     - uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
       id: app-token
       with:
         client-id: ${{ inputs.bot-client-id }}
         private-key: ${{ inputs.bot-private-key }}
         permission-contents: write
-
-    - name: Publish the index
-      uses: $/.github/actions/publish-index
-      env:
-        AWS_ACCESS_KEY_ID: ${{ inputs.access-key-id }}
-        AWS_SECRET_ACCESS_KEY: ${{ inputs.secret-access-key }}
-      with:
-        bucket: rv-ruby
-        fastly-api-token: ${{ secrets.FASTLY_API_TOKEN }}
-        fastly-service-id: ${{ vars.FASTLY_SERVICE_ID }}
-
-    ### BACKWARDS COMPATIBILITY FOR OLD RV BEFORE 0.8
 
     # Versions of rv from before rv.dev/ruby install from the latest GitHub release.
     # This one release holds every ruby, and is only ever added to.
@@ -108,11 +118,6 @@ runs:
           tools/publish release-sums index/v1/SHA256SUMS > rubies/SHA256SUMS
           gh release upload rubies "${files[@]}" rubies/SHA256SUMS --clobber
         fi
-
-    - name: Generate release artifact provenance attestations
-      uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
-      with:
-        subject-checksums: rubies/SHA256SUMS
 
     - uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
       id: dev-app-token

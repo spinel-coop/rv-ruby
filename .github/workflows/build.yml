@@ -41,7 +41,6 @@ permissions:
   attestations: write
   contents: read
   id-token: write
-  packages: write
 
 env:
   HOMEBREW_DEVELOPER: 1
@@ -60,6 +59,11 @@ jobs:
             runner: namespace-profile-ruby-linux-arm
       fail-fast: false
     runs-on: ${{ matrix.runner }}
+    permissions:
+      attestations: write
+      contents: read
+      id-token: write
+      packages: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
