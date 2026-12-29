@@ -28,35 +28,6 @@ runs:
       with:
         ruby-version: "3.4"
 
-    - name: Pick a build id
-      id: build
-      shell: bash
-      env:
-        BUCKET: ${{ inputs.bucket }}
-        AWS_ACCESS_KEY_ID: ${{ inputs.access-key-id }}
-        AWS_SECRET_ACCESS_KEY: ${{ inputs.secret-access-key }}
-        AWS_REGION: ${{ inputs.region }}
-        AWS_ENDPOINT_URL: https://${{ inputs.region }}.object.fastlystorage.app
-        AWS_REQUEST_CHECKSUM_CALCULATION: when_required
-        AWS_RESPONSE_CHECKSUM_VALIDATION: when_required
-      run: |
-        build=$(tools/publish build --bucket="$BUCKET" --date="$(date +%Y%m%d)" rubies)
-        echo "build_id=$build" >> "$GITHUB_OUTPUT"
-
-    # GitHub Packages tags each image with this version, and won't replace one that exists
-    - name: Set bottle versions to the build id
-      if: ${{ hashFiles('rubies/ruby-*.json') != '' }}
-      shell: bash
-      env:
-        BUILD: ${{ steps.build.outputs.build_id }}
-      run: |
-        cd rubies
-        shopt -s nullglob
-        for json in ruby-*.json; do
-          jq --arg build "$BUILD" 'map_values(.formula.pkg_version = $build)' "$json" > "$json.tmp"
-          mv "$json.tmp" "$json"
-        done
-
     - name: Upload rubies to the bucket
       shell: bash
       env:
@@ -84,16 +55,6 @@ runs:
         fastly-service-id: ${{ inputs.fastly-service-id }}
 
     ### BACKWARDS COMPATIBILITY FOR RV < 0.8
-
-    - name: Upload to GitHub Packages
-      if: ${{ hashFiles('rubies/ruby-*.json') != '' }}
-      shell: bash
-      env:
-        HOMEBREW_GITHUB_PACKAGES_USER: ${{ github.actor }}
-        HOMEBREW_GITHUB_PACKAGES_TOKEN: ${{ github.token }}
-      run: |
-        cd rubies
-        brew rv-upload --debug --root-url="https://ghcr.io/v2/${GITHUB_REPOSITORY,,}"
 
     - uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
       id: app-token

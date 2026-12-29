@@ -52,13 +52,7 @@ Run `brew portable-package ruby`. For macOS, this should ideally be inside an OS
 
 Copy the bottle `bottle*.tar.gz` and `bottle*.json` files into a directory on your local machine.
 
-Upload these files to GitHub Packages with:
-
-```sh
-brew pr-upload --upload-only --root-url=https://ghcr.io/v2/spinel-coop/rv-ruby
-```
-
-And to GitHub releases:
+Upload these files to GitHub releases:
 
 ```sh
 brew pr-upload --upload-only --root-url=https://github.com/spinel-coop/rv-ruby/releases/download/$VERSION

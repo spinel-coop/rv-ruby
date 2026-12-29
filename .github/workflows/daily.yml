@@ -9,7 +9,6 @@ jobs:
   daily:
     permissions:
       contents: read
-      packages: write
       id-token: write
       attestations: write
     if: ${{ github.repository == 'spinel-coop/rv-ruby' }}

@@ -100,7 +100,7 @@ module Homebrew
 
             # On Ubuntu for ARM, the permissions are somehow wrong and `brew test` dies
             if File.exist? File.join(HOMEBREW_PREFIX, "Homebrew/Library/Homebrew/vendor/bundle")
-              safe_system "bash", "-c", 'chmod -R +t $(brew --prefix)/Homebrew/Library/Homebrew/vendor/bundle'
+              safe_system "bash", "-c", "chmod -R +t $(brew --prefix)/Homebrew/Library/Homebrew/vendor/bundle"
               safe_system HOMEBREW_BREW_FILE, "install-bundler-gems"
             end
 
@@ -110,8 +110,6 @@ module Homebrew
             safe_system HOMEBREW_BREW_FILE, "linkage", *verbose, name
             bottle_args = %w[
               --skip-relocation
-              --root-url=https://ghcr.io/v2/spinel-coop/rv-ruby
-              --json
               --no-rebuild
             ]
             safe_system HOMEBREW_BREW_FILE, "bottle", *verbose, *bottle_args, name
@@ -130,30 +128,6 @@ module Homebrew
         # Sorted so a combination of variants always produces the same asset name.
         variants.sort!
         variant_tag = [nil, *variants, nil].join(".")
-
-        Dir.glob("*.bottle.json").each do |j|
-          commit = j.match(/-HEAD-([a-f0-9]+)/){|m|m[1]}
-
-          json = File.read j
-          json.gsub! "#{name}--", "ruby-"
-          json.gsub!(/-HEAD-[a-f0-9]+/, "-dev")
-          json.gsub!(".sequoia.", ".ventura.")
-          json.gsub!(".arm64_sequoia.", ".arm64_sonoma.")
-          json.gsub!(".bottle.", variant_tag)
-          json.gsub! ERB::Util.url_encode(name), "ruby"
-          hash = JSON.parse(json)
-          bottle_name = name.gsub(/^rv-/, "")
-          if variants.any?
-            # Keep variants apart from the default build when `rv-upload` merges JSON files,
-            # and publish them as their own GitHub Packages image.
-            bottle_name = bottle_name.sub(/\Aruby/, "ruby-#{variants.join("-")}")
-            hash = hash.transform_keys { |key| "#{key}-#{variants.join("-")}" }
-          end
-          hash[hash.keys.first]["formula"]["name"] = bottle_name
-          hash[hash.keys.first]["formula"]["pkg_version"] = Date.today.to_s.tr("-", "")
-          hash[hash.keys.first]["formula"]["pkg_version"] << "-" << commit if commit
-          File.write j, JSON.generate(hash)
-        end
 
         Dir.glob("#{name}*").each do |f|
           r = f.gsub("#{name}--", "ruby-")
