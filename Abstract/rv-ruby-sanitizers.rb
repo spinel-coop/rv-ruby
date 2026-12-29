@@ -1,4 +1,3 @@
-# typed: strict
 # frozen_string_literal: true
 
 # Opt-in AddressSanitizer + UndefinedBehaviorSanitizer builds (`--with-sanitizers`), for finding

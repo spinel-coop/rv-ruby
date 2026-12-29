@@ -2,16 +2,17 @@
 # frozen_string_literal: true
 
 require "digest"
+require "json"
 require "open3"
 require "optparse"
 require "tempfile"
 
 # Uploads freshly built rubies to the rv.dev/ruby bucket.
 #
-#   tools/publish build --bucket=rv-ruby --date=20261014 DIR     print the build id for the tarballs in DIR
-#   tools/publish upload --bucket=rv-ruby --build=20261014 DIR   upload them under that build id
-#   tools/publish release-sums SHA256SUMS                        print a checksum file from the bucket
-#                                                                with the names the tarballs were built with
+# upload tarballs to the date's build ID and write an upload manifest to published.json
+#   tools/publish upload --bucket=rv-ruby --date=20261014 DIR
+# print a checksum file from the bucket
+#   tools/publish release-sums SHA256SUMS
 #
 # A tarball goes to {version}/{build}/{filename}, followed by a .sha256 sidecar. Its
 # filename there names the platform the way rv does, like macos-aarch64, where the
@@ -31,44 +32,60 @@ module Publish
     "arm64_linux_musl"  => "linux-musl-aarch64",
   }.freeze
   # ruby-3.4.13.arm64_sonoma.tar.gz, or ruby-4.0.9.arm64_sonoma.asan_ubsan.tar.gz for a variant.
+
   # Platform names never start with a digit, which is where the version ends.
   VERSION = /dev|\d[^.]*(?:\.\d[^.]*)*/
   VARIANT = /(?:\.\w+)*\.tar\.gz/
   BUILT = /\Aruby-(?<version>#{VERSION})\.(?<platform>#{PLATFORMS.keys.join("|")})(?<variant>#{VARIANT})\z/
   PUBLISHED = /\Aruby-(?<version>#{VERSION})\.(?<platform>#{PLATFORMS.values.join("|")})(?<variant>#{VARIANT})\z/
+  MANIFEST = "published.json"
 
   module_function
 
   def run(argv, out: $stdout)
     options = {}
     parser = OptionParser.new do |opts|
-      opts.banner = "Usage: publish build|upload [options] DIR, or publish release-sums FILE"
-      opts.on("--bucket=NAME", "bucket to publish to")
-      opts.on("--date=YYYYMMDD", "with build, the date the build id starts from")
-      opts.on("--build=ID", "with upload, the build id to upload under")
+      opts.banner = "Usage: `publish upload --bucket=NAME --date=YYYYMMDD DIR`, or `publish release-sums FILE`"
+      opts.on("--bucket=NAME", "with upload, bucket to publish to")
+      opts.on("--date=YYYYMMDD", "with upload, the date the build id starts from")
     end
-    command, dir = parser.parse(argv, into: options)
-    return out.puts release_sums(File.read(dir)) if command == "release-sums" && dir
 
-    tarballs = Dir.glob("*.tar.gz", base: dir.to_s).sort
-    abort parser.help if options[:bucket].nil? || tarballs.empty?
+    args = parser.parse(argv, into: options)
+    abort parser.help if args.size != 2
+    command, arg = args
 
     case command
-    when "build"
-      out.puts build_id(options.fetch(:date), tarballs, keys(options[:bucket]))
+    when "release-sums"
+      out.puts release_sums(File.read(arg))
     when "upload"
-      keys = keys(options[:bucket])
-      tarballs.each do |filename|
-        path = File.join(dir, filename)
-        key = key(filename, options.fetch(:build))
-        next if published?(options[:bucket], path, newest(key, keys))
-
-        upload(options[:bucket], path, key)
-        out.puts key
-      end
+      upload_all(options, arg, out)
     else
       abort parser.help
     end
+  end
+
+  def upload_all(options, dir, out)
+    abort "publish upload needs --bucket and --date" if options[:bucket].nil? || options[:date].nil?
+
+    tarballs = Dir.glob("*.tar.gz", base: dir).sort
+    abort "no ruby tarballs in #{dir}" if tarballs.empty?
+
+    keys = keys(options[:bucket])
+    build = build_id(options[:date], tarballs, keys)
+    manifest = []
+    tarballs.each do |filename|
+      path = File.join(dir, filename)
+      sha256 = digest(path)
+      key = key(filename, build)
+      existing = newest(key, keys)
+      unless published?(options[:bucket], sha256, existing)
+        upload(options[:bucket], path, key, sha256)
+        out.puts key
+      end
+
+      manifest << { key: existing || key, size: File.size(path), sha256: sha256 }
+    end
+    File.write(MANIFEST, JSON.generate(manifest))
   end
 
   def aws(*args)
@@ -103,8 +120,10 @@ module Publish
   end
 
   def build_id(date, filenames, keys)
-    builds = (1..).lazy.map { |n| (n == 1) ? date : "#{date}-#{n}" }
-    builds.find { |build| filenames.none? { |filename| keys.include?(key(filename, build)) } }
+    (1..).each do |n|
+      build = (n == 1) ? date : "#{date}-#{n}"
+      return build if filenames.none? { |filename| keys.include?(key(filename, build)) }
+    end
   end
 
   # The newest build of a tarball that finished uploading, which is the one the index lists.
@@ -120,18 +139,22 @@ module Publish
     end
   end
 
-  def published?(bucket, path, newest)
+  def digest(path)
+    Digest::SHA256.file(path).hexdigest
+  end
+
+  def published?(bucket, sha256, newest)
     return false if newest.nil?
 
-    aws("s3", "cp", "s3://#{bucket}/#{newest}.sha256", "-").split.first == Digest::SHA256.file(path).hexdigest
+    aws("s3", "cp", "s3://#{bucket}/#{newest}.sha256", "-").split.first == sha256
   end
 
   # The sidecar goes up last: tools/index only lists a tarball that has one.
-  def upload(bucket, path, key)
+  def upload(bucket, path, key, sha256)
     aws("s3", "cp", path, "s3://#{bucket}/#{key}", "--only-show-errors")
 
     Tempfile.create("sha256") do |sidecar|
-      sidecar.write("#{Digest::SHA256.file(path).hexdigest}  #{File.basename(key)}\n")
+      sidecar.write("#{sha256}  #{File.basename(key)}\n")
       sidecar.close
       aws("s3", "cp", sidecar.path, "s3://#{bucket}/#{key}.sha256", "--only-show-errors",
           "--content-type", "text/plain")

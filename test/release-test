@@ -1,0 +1,178 @@
+#!/usr/bin/env ruby
+# frozen_string_literal: true
+
+require "minitest/autorun"
+require "digest"
+require "fileutils"
+require "json"
+require "stringio"
+require "tmpdir"
+
+load File.expand_path("../tools/release", __dir__)
+
+class ReleaseTest < Minitest::Test
+  def test_publishes_the_build_and_its_index
+    with_fakes do |_dir, rubies, bucket|
+      put(rubies, "ruby-3.4.13.ventura.tar.gz", "x86")
+      put(rubies, "ruby-3.4.13.arm64_sonoma.tar.gz", "arm")
+      run_release("rubies", "--date=20261014")
+
+      assert File.exist?("#{bucket}/3.4.13/20261014/ruby-3.4.13.macos-x86_64.tar.gz")
+      assert File.exist?("#{bucket}/3.4.13/20261014/ruby-3.4.13.macos-aarch64.tar.gz.sha256")
+      rubies_index = JSON.parse(File.read("#{bucket}/v1/index.json"))["rubies"]
+      assert_equal [["3.4.13", "20261014"]], rubies_index.map { |r| [r["version"], r["build"]] }.uniq
+      assert_equal %w[macos-aarch64 macos-x86_64], rubies_index.map { |r| r["platforms"].first }.sort
+      purge = JSON.parse(File.readlines(ENV["FAKE_CURL_LOG"]).last)
+      assert_includes purge, "Surrogate-Key: index alias:ruby:3.4.13"
+    end
+  end
+
+  def test_uploads_tarballs_and_checksums_to_the_rubies_release
+    with_fakes do |_dir, rubies, _bucket|
+      put(rubies, "ruby-3.4.13.ventura.tar.gz", "x86")
+      put(rubies, "ruby-3.4.13.arm64_sonoma.tar.gz", "arm")
+      run_release("rubies", "--date=20261014")
+
+      calls = File.readlines(ENV["FAKE_GH_LOG"]).map { |line| JSON.parse(line) }
+      assert_equal ["release", "upload", "rubies", "rubies/ruby-3.4.13.arm64_sonoma.tar.gz",
+                    "rubies/ruby-3.4.13.ventura.tar.gz", "--clobber"], calls.first
+      assert_equal ["release", "upload", "rubies", "SHA256SUMS", "--clobber"], calls.last
+      sums = File.read("SHA256SUMS")
+      assert_includes sums, "#{Digest::SHA256.hexdigest("arm")}  ruby-3.4.13.arm64_sonoma.tar.gz"
+      assert_includes sums, "#{Digest::SHA256.hexdigest("x86")}  ruby-3.4.13.ventura.tar.gz"
+    end
+  end
+
+  def test_keeps_dev_out_of_the_release_and_sanitizers_out_of_the_index
+    with_fakes do |_dir, rubies, bucket|
+      put(rubies, "ruby-dev.ventura.tar.gz", "dev")
+      put(rubies, "ruby-4.0.9.ventura.asan_ubsan.tar.gz", "asan")
+      run_release("rubies", "--date=20261014")
+
+      assert File.exist?("#{bucket}/dev/20261014/ruby-dev.macos-x86_64.tar.gz")
+      assert File.exist?("#{bucket}/4.0.9/20261014/ruby-4.0.9.macos-x86_64.asan_ubsan.tar.gz")
+      calls = File.readlines(ENV["FAKE_GH_LOG"]).map { |line| JSON.parse(line) }
+      assert_equal 1, calls.length
+      assert_equal ["release", "upload", "rubies", "rubies/ruby-4.0.9.ventura.asan_ubsan.tar.gz", "--clobber"],
+                   calls.first
+      refute calls.flatten.any? { |arg| arg.include?("ruby-dev") }
+      assert_equal ["dev"], JSON.parse(File.read("#{bucket}/v1/index.json"))["rubies"].map { |r| r["version"] }.uniq
+      refute File.exist?("SHA256SUMS")
+    end
+  end
+
+  def test_uploads_no_checksum_file_when_there_is_nothing_for_the_release
+    with_fakes do |_dir, rubies, _bucket|
+      put(rubies, "ruby-dev.ventura.tar.gz", "dev")
+      run_release("rubies", "--date=20261014")
+
+      refute File.exist?(ENV["FAKE_GH_LOG"])
+      refute File.exist?("SHA256SUMS")
+    end
+  end
+
+  def test_stops_before_publishing_without_fastly_variables
+    with_fakes do |_dir, rubies, bucket|
+      put(rubies, "ruby-3.4.13.ventura.tar.gz", "x86")
+      ENV.delete("FASTLY_API_TOKEN")
+
+      capture_io { assert_raises(SystemExit) { run_release("rubies", "--date=20261014") } }
+      assert_empty Dir.glob("**/*", base: bucket)
+      refute File.exist?(ENV["FAKE_GH_LOG"])
+    end
+  end
+
+  def test_rerunning_does_not_upload_a_second_build
+    with_fakes do |_dir, rubies, bucket|
+      put(rubies, "ruby-3.4.13.ventura.tar.gz", "x86")
+      run_release("rubies", "--date=20261014")
+      run_release("rubies", "--date=20261014")
+
+      builds = Dir.glob("#{bucket}/3.4.13/*").map { |path| File.basename(path) }
+      assert_equal ["20261014"], builds
+      assert_equal 1, JSON.parse(File.read("#{bucket}/v1/index.json"))["rubies"].length
+      assert_equal 4, File.readlines(ENV["FAKE_GH_LOG"]).length
+    end
+  end
+
+  def test_stops_on_a_tarball_it_does_not_know
+    with_fakes do |_dir, rubies, bucket|
+      put(rubies, "ruby-3.4.13.sparc_solaris.tar.gz", "nope")
+
+      capture_io { assert_raises(SystemExit) { run_release("rubies", "--date=20261014") } }
+      assert_empty Dir.glob("**/*", base: bucket)
+      refute File.exist?(ENV["FAKE_GH_LOG"])
+    end
+  end
+
+  def test_a_failed_release_upload_is_fixed_by_running_again
+    with_fakes do |_dir, rubies, bucket|
+      put(rubies, "ruby-3.4.13.ventura.tar.gz", "x86")
+      ENV["FAKE_GH_FAIL"] = "1"
+
+      capture_io { assert_raises(SystemExit) { run_release("rubies", "--date=20261014") } }
+      assert File.exist?("#{bucket}/v1/index.json")
+
+      ENV.delete("FAKE_GH_FAIL")
+      run_release("rubies", "--date=20261014")
+      assert_equal 1, JSON.parse(File.read("#{bucket}/v1/index.json"))["rubies"].length
+      assert File.read(ENV["FAKE_GH_LOG"]).include?("SHA256SUMS")
+    end
+  end
+
+  def test_keeps_what_another_job_wrote_to_an_older_alias_map
+    with_fakes do |_dir, rubies, bucket|
+      put(rubies, "ruby-3.4.13.ventura.tar.gz", "x86")
+      run_release("rubies", "--date=20261014")
+      elsewhere = %({"platforms":{"windows-x86_64":{}}})
+      File.write("#{bucket}/alias/ruby/3.4.13.json", elsewhere)
+
+      File.delete(File.join(rubies, "ruby-3.4.13.ventura.tar.gz"))
+      put(rubies, "ruby-3.4.14.ventura.tar.gz", "new")
+      run_release("rubies", "--date=20261014")
+
+      assert_equal elsewhere, File.read("#{bucket}/alias/ruby/3.4.13.json")
+      assert File.exist?("#{bucket}/alias/ruby/3.4.14.json")
+    end
+  end
+
+  private
+
+  # Runs the block in a temp directory with fake aws, curl and gh on PATH.
+  def with_fakes
+    Dir.mktmpdir do |dir|
+      bin = File.join(dir, "bin")
+      rubies = File.join(dir, "rubies")
+      bucket = File.join(dir, "bucket")
+      FileUtils.mkdir_p([bin, rubies, bucket])
+      { "fake-aws" => "aws", "fake-curl" => "curl", "fake-gh" => "gh" }.each do |source, name|
+        FileUtils.cp(File.join(__dir__, source), File.join(bin, name))
+        File.chmod(0755, File.join(bin, name))
+      end
+      saved = %w[FAKE_BUCKET FAKE_CURL_LOG FAKE_GH_LOG FASTLY_API_TOKEN FASTLY_SERVICE_ID FAKE_GH_FAIL]
+              .to_h { |name| [name, ENV[name]] }
+      path = ENV.fetch("PATH")
+      begin
+        ENV["FAKE_BUCKET"] = bucket
+        ENV["FAKE_CURL_LOG"] = File.join(dir, "curl.log")
+        ENV["FAKE_GH_LOG"] = File.join(dir, "gh.log")
+        ENV["FASTLY_API_TOKEN"] = "dummy-token"
+        ENV["FASTLY_SERVICE_ID"] = "dummy-service"
+        ENV.delete("FAKE_GH_FAIL")
+        ENV["PATH"] = "#{bin}:#{path}"
+        Dir.chdir(dir) { yield dir, rubies, bucket }
+      ensure
+        ENV["PATH"] = path
+        saved.each { |name, value| value.nil? ? ENV.delete(name) : ENV[name] = value }
+      end
+    end
+  end
+
+  def put(dir, name, content)
+    File.write(File.join(dir, name), content)
+  end
+
+  def run_release(*args)
+    Release.run(args, out: StringIO.new)
+  end
+end

@@ -94,7 +94,6 @@ jobs:
       attestations: write
       contents: read
       id-token: write
-      packages: write
     strategy:
       fail-fast: false
       matrix:
@@ -117,7 +116,6 @@ jobs:
       attestations: write
       contents: read
       id-token: write
-      packages: write
     strategy:
       fail-fast: false
       matrix:

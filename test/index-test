@@ -32,7 +32,7 @@ class IndexTest < Minitest::Test
   end
 
   def files
-    Index.files(entries, NOW)
+    Index.generate(entries, NOW)
   end
 
   def test_describes_an_artifact
@@ -47,7 +47,7 @@ class IndexTest < Minitest::Test
       url:       "https://rv.dev/ruby/3.4.11/20261014/ruby-3.4.11.macos-aarch64.tar.gz",
       size:      36_656_127,
       sha256:    "b" * 64,
-    }], Index.index(entries, NOW)[:rubies]
+    }], Index.index_json(entries, NOW)[:rubies]
   end
 
   def test_lists_only_the_newest_build
@@ -220,7 +220,7 @@ class IndexTest < Minitest::Test
       asked << entry[:filename]
       upstream
     end
-    rubies = Index.index(listed, NOW)[:rubies]
+    rubies = Index.index_json(listed, NOW)[:rubies]
 
     assert_equal ["rubyinstaller-3.4.11-1-x64.7z"], asked
     assert_equal upstream, rubies.first[:upstream]
@@ -247,24 +247,12 @@ class IndexTest < Minitest::Test
     upload("3.4.11/20261014/ruby-3.4.11.macos-x86_64.tar.gz")
     upload("4.0.7/20261014/ruby-4.0.7.macos-x86_64.tar.gz")
 
-    Dir.mktmpdir do |dir|
-      bucket = File.join(dir, "bucket")
-      @sidecars.merge("alias/ruby/4.0.7.json" => files["alias/ruby/4.0.7.json"]).each do |key, content|
-        FileUtils.mkdir_p(File.dirname(File.join(bucket, key)))
-        File.write(File.join(bucket, key), content)
-      end
-      File.write(File.join(dir, "listing.json"), JSON.generate(@objects))
-      File.write(File.join(dir, "aws"), <<~SH, perm: 0755)
-        #!/bin/sh
-        case "$1 $2" in
-          "s3api list-objects-v2") cat "#{dir}/listing.json" ;;
-          "s3 sync") cp -R "#{bucket}/." "$4" ;;
-          *) exit 1 ;;
-        esac
-      SH
+    with_bucket do |dir, bucket|
+      write_bucket(bucket)
+      write_file(bucket, "alias/ruby/4.0.7.json", files["alias/ruby/4.0.7.json"])
 
       out = StringIO.new
-      with_path(dir) { Index.run(["--bucket=rv-ruby", "--out=#{dir}/out"], out: out) }
+      Dir.chdir(dir) { Index.run(["--bucket=rv-ruby", "--out=#{dir}/out"], out: out) }
 
       assert_equal ["index", "alias:ruby:3.4.11"], JSON.parse(out.string)
       assert_equal ["alias/ruby/3.4.11.json", "alias/ruby/4.0.7.json", "v1/SHA256SUMS", "v1/index.json"],
@@ -272,7 +260,303 @@ class IndexTest < Minitest::Test
     end
   end
 
+  def test_merge_adds_a_platform_to_the_previous_index
+    upload("3.4.11/20261014/ruby-3.4.11.macos-x86_64.tar.gz")
+    manifest = [{ key: "3.4.11/20261014/ruby-3.4.11.linux-x86_64.tar.gz", size: 100, sha256: "a" * 64 }]
+
+    with_bucket do |dir, bucket|
+      written, purge = merge(dir, bucket, entries, manifest)
+
+      assert_equal ["alias/ruby/3.4.11.json", "v1/SHA256SUMS", "v1/index.json"], written
+      assert_equal [["macos-x86_64", "20261014"], ["linux-x86_64", "20261014"]],
+                   JSON.parse(File.read("#{dir}/out/v1/index.json"))["rubies"]
+                       .map { |ruby| [ruby["platforms"].first, ruby["build"]] }
+      assert_equal ["macos-x86_64", "linux-x86_64"],
+                   JSON.parse(File.read("#{dir}/out/alias/ruby/3.4.11.json"))["platforms"].keys
+      assert_equal ["index", "alias:ruby:3.4.11"], purge
+    end
+  end
+
+  def test_merge_skips_a_sanitizer_build
+    manifest = [{ key: "4.0.9/20261014/ruby-4.0.9.macos-aarch64.asan_ubsan.tar.gz", size: 100, sha256: "a" * 64 }]
+
+    assert_empty Index.uploads(manifest)
+  end
+
+  def test_merge_builds_what_a_full_rebuild_would
+    upload("3.4.11/20261014/ruby-3.4.11.macos-x86_64.tar.gz")
+    upload("3.4.11/20261015/ruby-3.4.11.linux-x86_64.tar.gz")
+    all = Index.newest(Index.artifacts(@objects, @sidecars))
+    previous = all.reject { |entry| entry[:platforms] == ["linux-x86_64"] }
+    manifest = [{ key: "3.4.11/20261015/ruby-3.4.11.linux-x86_64.tar.gz", size: 100, sha256: "a" * 64 }]
+
+    merged = Index.newest(previous + Index.uploads(manifest))
+
+    assert_equal Index.index_json(all, NOW)[:rubies], Index.index_json(merged, NOW)[:rubies]
+  end
+
+  def test_merge_keeps_the_newer_build_and_writes_nothing_that_did_not_change
+    upload("3.4.11/20261020/ruby-3.4.11.macos-x86_64.tar.gz", sha256: "b" * 64)
+    manifest = [{ key: "3.4.11/20261014/ruby-3.4.11.macos-x86_64.tar.gz", size: 100, sha256: "a" * 64 }]
+
+    with_bucket do |dir, bucket|
+      write_file(bucket, "alias/ruby/3.4.11.json", files["alias/ruby/3.4.11.json"])
+      written, purge = merge(dir, bucket, entries, manifest)
+
+      assert_equal "b" * 64, JSON.parse(File.read("#{dir}/out/v1/index.json"))["rubies"].first["sha256"]
+      assert_equal ["v1/SHA256SUMS", "v1/index.json"], written
+      assert_equal ["index"], purge
+    end
+  end
+
+  def test_merge_keeps_what_a_mirrored_archive_came_from
+    upload("3.4.11/20261018/rubyinstaller-3.4.11-1-x64.7z")
+    upstream = { url: "https://example.com/rubyinstaller-3.4.11-1-x64.7z", sha256: "f" * 64, released_at: "2026-10-18" }
+    previous = entries.map { |entry| entry.merge(upstream: upstream) }
+    manifest = [{ key: "3.4.11/20261014/ruby-3.4.11.macos-x86_64.tar.gz", size: 100, sha256: "a" * 64 }]
+
+    with_bucket do |dir, bucket|
+      merge(dir, bucket, previous, manifest)
+
+      rubies = JSON.parse(File.read("#{dir}/out/v1/index.json"))["rubies"]
+      assert_equal JSON.parse(JSON.generate(upstream)),
+                   rubies.find { |ruby| ruby["platforms"] == ["windows-x86_64"] }["upstream"]
+    end
+  end
+
+  def test_merge_starts_from_nothing_when_the_bucket_has_no_index
+    manifest = [{ key: "3.4.11/20261014/ruby-3.4.11.macos-x86_64.tar.gz", size: 100, sha256: "a" * 64 }]
+
+    with_bucket do |dir, bucket|
+      _written, purge = merge(dir, bucket, nil, manifest)
+
+      assert_equal ["3.4.11"],
+                   JSON.parse(File.read("#{dir}/out/v1/index.json"))["rubies"].map { |ruby| ruby["version"] }
+      assert_equal ["index", "alias:ruby:3.4.11"], purge
+    end
+  end
+
+  def test_merge_stops_when_the_previous_index_cannot_be_read
+    manifest = [{ key: "3.4.11/20261014/ruby-3.4.11.macos-x86_64.tar.gz", size: 100, sha256: "a" * 64 }]
+
+    Dir.mktmpdir do |dir|
+      File.write(File.join(dir, "aws"), <<~SH, perm: 0755)
+        #!/bin/sh
+        echo "An error occurred (AccessDenied) when calling the GetObject operation" >&2
+        exit 1
+      SH
+      write_file(dir, "published.json", JSON.generate(manifest))
+
+      assert_raises(SystemExit) do
+        capture_io do
+          Dir.chdir(dir) { with_path(dir) { Index.run(["--bucket=rv-ruby", "--out=#{dir}/out"]) } }
+        end
+      end
+    end
+  end
+
+  def test_stops_with_a_message_when_published_json_is_not_json
+    with_bucket do |dir, _bucket|
+      write_file(dir, "published.json", "{")
+
+      _out, error = capture_io do
+        assert_raises(SystemExit) do
+          Dir.chdir(dir) { Index.run(["--bucket=rv-ruby", "--out=#{dir}/out"]) }
+        end
+      end
+      assert_match(/published\.json is not valid JSON/, error)
+    end
+  end
+
+  def test_nothing_is_missing_when_the_manifest_is_in_the_index
+    upload("3.4.11/20261014/ruby-3.4.11.macos-x86_64.tar.gz", sha256: "b" * 64)
+    manifest = [{ key: "3.4.11/20261014/ruby-3.4.11.macos-x86_64.tar.gz", size: 100, sha256: "b" * 64 }]
+
+    with_bucket do |_dir, bucket|
+      write_file(bucket, "v1/index.json", "#{JSON.generate(Index.index_json(entries, NOW))}\n")
+
+      assert_empty Index.missing("rv-ruby", manifest)
+    end
+  end
+
+  def test_missing_lists_a_platform_the_index_does_not_have
+    upload("3.4.11/20261014/ruby-3.4.11.macos-x86_64.tar.gz")
+    manifest = [{ key: "3.4.11/20261014/ruby-3.4.11.linux-x86_64.tar.gz", size: 100, sha256: "a" * 64 }]
+
+    with_bucket do |_dir, bucket|
+      write_file(bucket, "v1/index.json", "#{JSON.generate(Index.index_json(entries, NOW))}\n")
+
+      assert_equal ["https://rv.dev/ruby/3.4.11/20261014/ruby-3.4.11.linux-x86_64.tar.gz"],
+                   Index.missing("rv-ruby", manifest).map { |entry| entry[:url] }
+    end
+  end
+
+  def test_missing_lists_a_platform_whose_sha256_differs
+    upload("3.4.11/20261014/ruby-3.4.11.macos-x86_64.tar.gz", sha256: "b" * 64)
+    manifest = [{ key: "3.4.11/20261014/ruby-3.4.11.macos-x86_64.tar.gz", size: 100, sha256: "c" * 64 }]
+
+    with_bucket do |_dir, bucket|
+      write_file(bucket, "v1/index.json", "#{JSON.generate(Index.index_json(entries, NOW))}\n")
+
+      assert_equal 1, Index.missing("rv-ruby", manifest).length
+    end
+  end
+
+  def test_upload_puts_the_index_in_the_bucket_and_purges_it
+    upload("3.4.11/20261014/ruby-3.4.11.macos-x86_64.tar.gz")
+    manifest = [{ key: "3.4.11/20261014/ruby-3.4.11.macos-x86_64.tar.gz", size: 100, sha256: "a" * 64 }]
+    with_bucket do |dir, bucket|
+      write_file(bucket, "v1/index.json", "#{JSON.generate(Index.index_json([], NOW))}\n")
+      write_file(dir, "published.json", JSON.generate(manifest))
+      ENV["FAKE_AWS_LOG"] = File.join(dir, "aws.log")
+      out = StringIO.new
+      with_fastly { Dir.chdir(dir) { Index.run(["--bucket=rv-ruby", "--out=#{dir}/out", "--upload"], out: out) } }
+
+      assert_equal ["index", "alias:ruby:3.4.11"], JSON.parse(out.string)
+      assert_equal File.read("#{dir}/out/v1/index.json"), File.read("#{bucket}/v1/index.json")
+      assert_equal File.read("#{dir}/out/alias/ruby/3.4.11.json"), File.read("#{bucket}/alias/ruby/3.4.11.json")
+      assert_equal File.read("#{dir}/out/v1/SHA256SUMS"), File.read("#{bucket}/v1/SHA256SUMS")
+      assert_equal JSON.generate(Index.index_json([], NOW)) + "\n", File.read("#{bucket}/v1/index.json.prev")
+      calls = File.readlines(ENV.fetch("FAKE_AWS_LOG", nil)).map { |line| JSON.parse(line) }
+      assert calls.any? { |a|
+        a.include?("--recursive") && a.include?("application/json") && a.include?("v1/index.json.prev")
+      }
+      assert calls.any? { |a| a.include?("text/plain") && a.any? { |x| x.end_with?("v1/SHA256SUMS") } }
+      purge = JSON.parse(File.readlines(ENV.fetch("FAKE_CURL_LOG", nil)).last)
+      assert_includes purge, "Surrogate-Key: index alias:ruby:3.4.11"
+      assert_includes purge, "Fastly-Key: dummy-token"
+    end
+  ensure
+    ENV.delete("FAKE_AWS_LOG")
+  end
+
+  def test_upload_works_without_an_index_in_the_bucket
+    manifest = [{ key: "3.4.11/20261014/ruby-3.4.11.macos-x86_64.tar.gz", size: 100, sha256: "a" * 64 }]
+    with_bucket do |dir, bucket|
+      write_file(dir, "published.json", JSON.generate(manifest))
+      with_fastly { Dir.chdir(dir) { Index.run(["--bucket=rv-ruby", "--out=#{dir}/out", "--upload"]) } }
+
+      assert File.exist?("#{bucket}/v1/index.json")
+      refute File.exist?("#{bucket}/v1/index.json.prev")
+    end
+  end
+
+  def test_upload_without_published_json_rebuilds
+    upload("3.4.11/20261014/ruby-3.4.11.macos-x86_64.tar.gz")
+    with_bucket do |dir, bucket|
+      write_bucket(bucket)
+      with_fastly { Dir.chdir(dir) { Index.run(["--bucket=rv-ruby", "--out=#{dir}/out", "--upload"]) } }
+
+      assert_equal File.read("#{dir}/out/v1/index.json"), File.read("#{bucket}/v1/index.json")
+    end
+  end
+
+  def test_upload_stops_before_writing_without_fastly_variables
+    manifest = [{ key: "3.4.11/20261014/ruby-3.4.11.macos-x86_64.tar.gz", size: 100, sha256: "a" * 64 }]
+    saved = ENV.values_at("FASTLY_API_TOKEN", "FASTLY_SERVICE_ID")
+    ENV.delete("FASTLY_API_TOKEN")
+    ENV.delete("FASTLY_SERVICE_ID")
+    with_bucket do |dir, bucket|
+      write_file(dir, "published.json", JSON.generate(manifest))
+      _out, error = capture_io do
+        assert_raises(SystemExit) do
+          Dir.chdir(dir) do
+            Index.run(["--bucket=rv-ruby", "--out=#{dir}/out", "--upload"])
+          end
+        end
+      end
+      assert_match(/FASTLY_API_TOKEN/, error)
+      assert_empty Dir.glob("**/*", base: bucket)
+      assert_empty File.readlines(ENV["FAKE_CURL_LOG"]) if File.exist?(ENV["FAKE_CURL_LOG"])
+    end
+  ensure
+    ENV["FASTLY_API_TOKEN"], ENV["FASTLY_SERVICE_ID"] = saved
+  end
+
+  def test_purge_sends_keys_in_batches_of_256
+    with_bucket do |_dir, _bucket|
+      with_fastly { Index.purge((1..300).map { |i| "alias:ruby:1.0.#{i}" }) }
+      calls = File.readlines(ENV.fetch("FAKE_CURL_LOG", nil)).map { |line| JSON.parse(line) }
+      assert_equal [256, 44], calls.map { |args|
+        args.find { |a|
+          a.start_with?("Surrogate-Key: ")
+        }.split[1..].length
+      }
+    end
+  end
+
+  def test_upload_merges_again_when_an_entry_did_not_land
+    upload("3.4.11/20261014/ruby-3.4.11.macos-x86_64.tar.gz")
+    manifest = [{ key: "3.4.11/20261014/ruby-3.4.11.linux-x86_64.tar.gz", size: 100, sha256: "a" * 64 }]
+    with_bucket do |dir, bucket|
+      write_file(bucket, "v1/index.json", "#{JSON.generate(Index.index_json(entries, NOW))}\n")
+      write_file(dir, "published.json", JSON.generate(manifest))
+      ENV["FAKE_AWS_DROP_INDEX_ONCE"] = "1"
+      with_fastly { Dir.chdir(dir) { Index.run(["--bucket=rv-ruby", "--out=#{dir}/out", "--upload"]) } }
+
+      platforms = JSON.parse(File.read("#{bucket}/v1/index.json"))["rubies"].map { |ruby| ruby["platforms"] }
+      assert_includes platforms, ["linux-x86_64"]
+      assert_equal 2, File.readlines(ENV.fetch("FAKE_CURL_LOG", nil)).length
+    end
+  ensure
+    ENV.delete("FAKE_AWS_DROP_INDEX_ONCE")
+  end
+
   private
+
+  # Runs the block with an empty bucket and a stand-in for the aws CLI on PATH.
+  def with_bucket
+    Dir.mktmpdir do |dir|
+      bucket = File.join(dir, "bucket")
+      FileUtils.mkdir_p(bucket)
+      FileUtils.cp(File.join(__dir__, "fake-aws"), File.join(dir, "aws"))
+      FileUtils.cp(File.join(__dir__, "fake-curl"), File.join(dir, "curl"))
+      File.chmod(0755, File.join(dir, "aws"), File.join(dir, "curl"))
+      ENV["FAKE_BUCKET"] = bucket
+      ENV["FAKE_CURL_LOG"] = File.join(dir, "curl.log")
+      path = ENV.fetch("PATH")
+      ENV["PATH"] = "#{dir}:#{path}"
+      yield dir, bucket
+    ensure
+      ENV["PATH"] = path
+      ENV.delete("FAKE_BUCKET")
+      ENV.delete("FAKE_CURL_LOG")
+    end
+  end
+
+  # Runs the block with Fastly credentials the fake curl accepts.
+  def with_fastly
+    saved = ENV.values_at("FASTLY_API_TOKEN", "FASTLY_SERVICE_ID")
+    ENV["FASTLY_API_TOKEN"] = "dummy-token"
+    ENV["FASTLY_SERVICE_ID"] = "dummy-service"
+    yield
+  ensure
+    ENV["FASTLY_API_TOKEN"], ENV["FASTLY_SERVICE_ID"] = saved
+  end
+
+  # Puts the test's objects and their sidecars in the bucket, with contents of their size.
+  def write_bucket(bucket)
+    @objects.each do |object|
+      write_file(bucket, object[:key], @sidecars.fetch(object[:key], "x" * object[:size]))
+    end
+  end
+
+  # Merges a manifest into the batch's previous index, or into an empty one when previous is
+  # nil. Returns the files written and the keys printed to purge.
+  def merge(dir, bucket, previous, manifest)
+    write_file(bucket, "v1/index.json", "#{JSON.generate(Index.index_json(previous, NOW))}\n") if previous
+    write_file(dir, "published.json", JSON.generate(manifest))
+    out = StringIO.new
+    Dir.chdir(dir) { Index.run(["--bucket=rv-ruby", "--out=#{dir}/out"], out: out) }
+    written = Dir.glob("**/*", base: "#{dir}/out").select { |path| File.file?("#{dir}/out/#{path}") }.sort
+    [written, JSON.parse(out.string)]
+  end
+
+  def write_file(dir, key, content)
+    path = File.join(dir, key)
+    FileUtils.mkdir_p(File.dirname(path))
+    File.write(path, content)
+  end
 
   def with_path(dir)
     path = ENV.fetch("PATH")

@@ -8,13 +8,14 @@ require "optparse"
 require "time"
 require "tmpdir"
 
-# Generates the rv.dev/ruby index from the objects in the bucket.
+# Updates the rv.dev/ruby index, either by merging in entries from `published.json`,
+# or by reading the entire bucket to generate an index from scratch.
 #
-#   tools/index --bucket=rv-ruby --out=DIR
+#   tools/index --bucket=rv-ruby --out=DIR [--upload]
 #
 # Writes v1/index.json, v1/SHA256SUMS and an alias/{engine}/{version}.json for each
 # version into DIR, laid out like the bucket, then prints the surrogate keys to
-# purge once DIR is uploaded. The bucket is only read, never written.
+# purge once DIR is uploaded. With --upload, the files are uploaded and keys are purged.
 module Index
   BASE_URL = "https://rv.dev/ruby"
   ENGINES = %w[ruby jruby].freeze
@@ -24,6 +25,13 @@ module Index
   # What RubyInstaller2 calls each Windows platform in a filename, and the name rv knows it by.
   WINDOWS = { "x64" => "windows-x86_64", "arm" => "windows-aarch64" }.freeze
   PLATFORMS = (UNIX + WINDOWS.values).freeze
+
+  # New index entries, written by tools/publish on upload
+  MANIFEST = "published.json"
+
+  # Attributes in each index and alias entry
+  INDEX_FIELDS = [:engine, :version, :build, :platforms, :filename, :url, :size, :sha256, :upstream].freeze
+  ALIAS_FIELDS = [:build, :filename, :url, :size, :sha256].freeze
 
   # Our own builds, one for each platform, which tools/publish names for it.
   RUBY = %r{
@@ -47,37 +55,46 @@ module Index
   def run(argv, out: $stdout)
     options = {}
     parser = OptionParser.new do |opts|
-      opts.banner = "Usage: index --bucket=NAME --out=DIR"
-      opts.on("--bucket=NAME", "bucket to read")
+      opts.banner = "Usage: index --bucket=NAME --out=DIR [--upload]"
+      opts.on("--bucket=NAME", "bucket to read, and to upload to with --upload")
       opts.on("--out=DIR", "directory to write the index into")
+      opts.on("--upload", "upload DIR to the bucket and purge what changed")
     end
     parser.parse(argv, into: options)
     abort parser.help if options[:bucket].nil? || options[:out].nil?
+    fastly_creds if options[:upload]
 
-    Dir.mktmpdir do |current|
-      objects = list(options[:bucket])
-      aws("s3", "sync", "s3://#{options[:bucket]}", current, "--only-show-errors",
-          "--exclude", "*", "--include", "*.sha256", "--include", "alias/*", "--include", "v1/index.json")
-      sidecars = Dir.glob("**/*.sha256", base: current).to_h { |key| [key, File.read(File.join(current, key))] }
-      published = File.join(current, "v1/index.json")
-      previous = File.exist?(published) ? JSON.parse(File.read(published), symbolize_names: true)[:rubies] : []
-
-      entries = with_upstream(newest(artifacts(objects, sidecars)), previous) do |entry|
-        upstream(options[:bucket], entry[:url].delete_prefix("#{BASE_URL}/"))
-      end
-      files = files(entries, Time.now.utc)
-      files.each do |key, content|
-        path = File.join(options[:out], key)
-        FileUtils.mkdir_p(File.dirname(path))
-        File.write(path, content)
-      end
-
-      changed = files.keys.select do |key|
-        published = File.join(current, key)
-        key.start_with?("alias/") && !(File.exist?(published) && File.read(published) == files[key])
-      end
-      out.puts JSON.generate(["index", *changed.map { |key| surrogate_key(key) }])
+    merging = File.exist?(MANIFEST)
+    files, keys = if merging
+      merge_index(options[:bucket], MANIFEST, Time.now.utc)
+    else
+      rebuild_index(options[:bucket], Time.now.utc)
     end
+    write_files(options[:out], files)
+    if options[:upload]
+      publish_index(options[:bucket], options[:out], keys)
+      if merging && missing(options[:bucket], read_manifest(MANIFEST)).any?
+        warn "an entry did not land, merging again"
+        files, keys = merge_index(options[:bucket], MANIFEST, Time.now.utc)
+        write_files(options[:out], files)
+        publish_index(options[:bucket], options[:out], keys)
+      end
+    end
+
+    out.puts JSON.generate(keys)
+  end
+
+  def publish_index(bucket, dir, keys)
+    upload_files(bucket, dir)
+    purge(keys)
+  end
+
+  def fastly_creds
+    token = ENV["FASTLY_API_TOKEN"].to_s
+    service = ENV["FASTLY_SERVICE_ID"].to_s
+    abort "index --upload needs FASTLY_API_TOKEN and FASTLY_SERVICE_ID" if token.empty? || service.empty?
+
+    [token, service]
   end
 
   def aws(*args)
@@ -93,21 +110,141 @@ module Index
     JSON.parse(listing, symbolize_names: true) || []
   end
 
+  # For the server-side copy of the index we are replacing: there is none the first time.
+  def aws_ignore(*args)
+    Open3.capture2("aws", *args)
+    nil
+  end
+
+  def upload_files(bucket, dir)
+    aws_ignore("s3", "cp", "s3://#{bucket}/v1/index.json", "s3://#{bucket}/v1/index.json.prev", "--only-show-errors")
+    aws("s3", "cp", dir, "s3://#{bucket}", "--recursive", "--only-show-errors",
+        "--exclude", "v1/SHA256SUMS", "--exclude", "v1/index.json.prev", "--content-type", "application/json")
+    aws("s3", "cp", File.join(dir, "v1/SHA256SUMS"), "s3://#{bucket}/v1/SHA256SUMS", "--only-show-errors",
+        "--content-type", "text/plain")
+  end
+
+  # Fastly takes up to 256 keys in a request
+  def purge(keys)
+    token, service = fastly_creds
+    keys.each_slice(256) do |slice|
+      _, status = Open3.capture2("curl", "--fail", "--silent", "--show-error", "--request", "POST",
+                                 "--header", "Fastly-Key: #{token}", "--header", "Surrogate-Key: #{slice.join(" ")}",
+                                 "https://api.fastly.com/service/#{service}/purge")
+      abort "Fastly purge failed" unless status.success?
+    end
+  end
+
+  # Reads an object from the bucket, or nil when there is none. Anything else stops, so a
+  # failed read can never pass for an empty index.
+  def read_object(bucket, key)
+    output, error, status = Open3.capture3("aws", "s3", "cp", "s3://#{bucket}/#{key}", "-")
+    return output if status.success?
+    return if error.match?(/Not Found|NoSuchKey|404/)
+
+    abort "aws s3 cp s3://#{bucket}/#{key} - failed"
+  end
+
+  def read_manifest(path)
+    JSON.parse(File.read(path), symbolize_names: true)
+  rescue JSON::ParserError => e
+    abort "#{path} is not valid JSON: #{e.message}"
+  end
+
+  # The artifacts an index file lists.
+  def listed_index(json)
+    JSON.parse(json, symbolize_names: true).fetch(:rubies)
+  rescue JSON::ParserError, KeyError => e
+    abort "cannot read v1/index.json: #{e.message}"
+  end
+
+  # The artifacts the manifest lists that the index in the bucket does not, or lists with
+  # another build or checksum. Two jobs can write the index at the same time, and the one
+  # that writes last loses the other's entries, so the job that published reads the index
+  # back to see that it landed.
+  def missing(bucket, manifest)
+    published = read_object(bucket, "v1/index.json")
+    abort "there is no index in the bucket" if published.nil?
+
+    listed = listed_index(published).to_h { |entry| [identity(entry), entry] }
+    uploads(manifest).reject do |entry|
+      found = listed[identity(entry)]
+      found && found[:build] == entry[:build] && found[:sha256] == entry[:sha256]
+    end
+  end
+
+  # Adds what a publish uploaded to the index already in the bucket. Returns the files to
+  # write and the alias maps that differ from the bucket.
+  def merge_index(bucket, manifest_path, now)
+    published = read_object(bucket, "v1/index.json")
+    previous = published.nil? ? [] : listed_index(published)
+    fresh = uploads(read_manifest(manifest_path))
+    files = generate(newest(previous + fresh), now)
+    touched = fresh.map { |entry| "alias/#{entry[:engine]}/#{entry[:version]}.json" }.uniq
+    changed = touched.reject { |key| read_object(bucket, key) == files[key] }
+    keys = ["index", *changed.map { |key| surrogate_key(key) }]
+    [files.slice("v1/index.json", "v1/SHA256SUMS", *changed), keys]
+  end
+
+  # Rebuilds the index from every object in the bucket. Returns the files to write and the
+  # alias maps that differ from the bucket.
+  def rebuild_index(bucket, now)
+    Dir.mktmpdir do |current|
+      objects = list(bucket)
+      aws("s3", "sync", "s3://#{bucket}", current, "--only-show-errors",
+          "--exclude", "*", "--include", "*.sha256", "--include", "alias/*", "--include", "v1/index.json")
+      sidecars = Dir.glob("**/*.sha256", base: current).to_h { |key| [key, File.read(File.join(current, key))] }
+      published = File.join(current, "v1/index.json")
+      previous = File.exist?(published) ? listed_index(File.read(published)) : []
+
+      entries = with_upstream(newest(artifacts(objects, sidecars)), previous) do |entry|
+        upstream(bucket, entry[:url].delete_prefix("#{BASE_URL}/"))
+      end
+      files = generate(entries, now)
+      changed = files.keys.select do |key|
+        published = File.join(current, key)
+        key.start_with?("alias/") && !(File.exist?(published) && File.read(published) == files[key])
+      end
+      keys = ["index", *changed.map { |key| surrogate_key(key) }]
+      [files, keys]
+    end
+  end
+
+  def write_files(dir, files)
+    # Rebuild DIR each run, so files an earlier run left there are not uploaded over newer
+    # objects in the bucket.
+    FileUtils.rm_rf(dir)
+    files.each do |key, content|
+      path = File.join(dir, key)
+      FileUtils.mkdir_p(File.dirname(path))
+      File.write(path, content)
+    end
+  end
+
   # An object is an artifact once its .sha256 sidecar exists, which is uploaded after it.
   # Sanitizer builds are in the bucket too, but their names don't match and they stay unlisted.
   def artifacts(objects, sidecars)
     objects.filter_map do |object|
-      archive = identify(object[:key])
       sidecar = sidecars["#{object[:key]}.sha256"]
-      next if archive.nil? || sidecar.nil?
+      next if sidecar.nil?
 
-      archive.merge(
-        url:      "#{BASE_URL}/#{object[:key]}",
-        size:     object[:size],
-        sha256:   sidecar.split.first,
-        modified: object[:modified],
-      )
+      entry(object[:key], size: object[:size], sha256: sidecar.split.first, modified: object[:modified])
     end
+  end
+
+  # The artifacts that tools/publish uploaded
+  def uploads(manifest)
+    manifest.filter_map do |record|
+      entry(record[:key], size: record[:size], sha256: record[:sha256])
+    end
+  end
+
+  # Index entry for an artifact
+  def entry(key, size:, sha256:, modified: nil)
+    archive = identify(key)
+    return if archive.nil?
+
+    archive.merge(url: "#{BASE_URL}/#{key}", size: size, sha256: sha256, modified: modified)
   end
 
   def identify(key)
@@ -118,6 +255,11 @@ module Index
     elsif (match = JRUBY.match(key))
       archive(match, "jruby", (match[:extension] == "zip") ? WINDOWS.values : UNIX, mirrored: true)
     end
+  end
+
+  # helper for artifacts that only differ by build number
+  def identity(entry)
+    entry.values_at(:engine, :version, :platforms)
   end
 
   def archive(match, engine, platforms, mirrored: false)
@@ -132,12 +274,15 @@ module Index
   end
 
   def newest(artifacts)
-    newest = artifacts.group_by { |artifact| artifact.values_at(:engine, :version, :platforms) }
-                      .map { |_, builds| builds.max_by { |artifact| build_order(artifact) } }
-    newest.sort_by do |artifact|
-      engine, version, platforms = artifact.values_at(:engine, :version, :platforms)
-      [ENGINES.index(engine), version_order(version), PLATFORMS.index(platforms.first)]
-    end
+    artifacts.group_by { |artifact| identity(artifact) }
+             .map { |_, builds| builds.max_by { |artifact| build_order(artifact) } }
+             .sort_by do |artifact|
+               [
+                 ENGINES.index(artifact[:engine]),
+                 version_order(artifact[:version]),
+                 PLATFORMS.index(artifact[:platforms].first),
+               ]
+             end
   end
 
   # Where a mirrored archive came from is kept in its metadata, and asked for with the block.
@@ -172,9 +317,9 @@ module Index
     Gem::Version.correct?(version) ? [0, Gem::Version.new(version)] : [1, version]
   end
 
-  def files(entries, now)
+  def generate(entries, now)
     files = {
-      "v1/index.json" => "#{JSON.generate(index(entries, now))}\n",
+      "v1/index.json" => "#{JSON.generate(index_json(entries, now))}\n",
       "v1/SHA256SUMS" => sums(entries),
     }
     entries.group_by { |entry| entry.values_at(:engine, :version) }.each do |(engine, version), versions|
@@ -183,17 +328,17 @@ module Index
     files
   end
 
-  def index(entries, now)
+  def index_json(entries, now)
     {
       schema:       1,
       generated_at: now.iso8601,
-      rubies:       entries.map { |entry| entry.except(:modified, :mirrored) },
+      rubies:       entries.map { |entry| entry.slice(*INDEX_FIELDS) },
     }
   end
 
   def alias_map(engine, version, entries)
     platforms = entries.flat_map do |entry|
-      entry[:platforms].map { |platform| [platform, entry.slice(:build, :filename, :url, :size, :sha256)] }
+      entry[:platforms].map { |platform| [platform, entry.slice(*ALIAS_FIELDS)] }
     end
     { engine: engine, version: version, platforms: platforms.to_h }
   end

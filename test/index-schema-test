@@ -1,0 +1,35 @@
+#!/bin/bash
+# Test the files tools/index generates against the schemas in tools/schema.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+out=$(mktemp -d)
+trap 'rm -rf "$out"' EXIT
+
+# A bucket's worth of artifacts: our own build, a dev build, a mirrored RubyInstaller
+# archive with its upstream metadata, and both JRuby archives.
+ruby -e '
+  load "tools/index"
+  now = Time.utc(2026, 10, 22, 9, 30)
+  objects = [
+    "3.4.11/20261014/ruby-3.4.11.macos-x86_64.tar.gz",
+    "dev/20261014/ruby-dev.linux-x86_64.tar.gz",
+    "3.4.11/20261018/rubyinstaller-3.4.11-1-x64.7z",
+    "jruby/10.1.2.0/20261015/jruby-bin-10.1.2.0.tar.gz",
+    "jruby/10.1.2.0/20261015/jruby-bin-10.1.2.0.zip",
+  ].map { |key| { key: key, size: 100, modified: "2026-10-14T00:00:00+00:00" } }
+  sidecars = objects.to_h { |object| ["#{object[:key]}.sha256", "#{"a" * 64}  #{File.basename(object[:key])}\n"] }
+  upstream = { url: "https://example.com/ruby", sha256: "b" * 64, released_at: "2026-10-01" }
+  previous = objects.filter_map do |object|
+    entry = Index.entry(object[:key], size: 100, sha256: "a" * 64)
+    { url: entry[:url], upstream: upstream } if entry[:mirrored]
+  end
+  entries = Index.newest(Index.artifacts(objects, sidecars))
+  entries = Index.with_upstream(entries, previous) { flunk "upstream comes from the previous index" }
+  Index.write_files(ARGV[0], Index.generate(entries, now))
+' "$out"
+
+pipx run check-jsonschema==0.39.0 --schemafile tools/schema/index.json "$out/v1/index.json"
+pipx run check-jsonschema==0.39.0 --schemafile tools/schema/alias.json "$out"/alias/*/*.json
+
+echo "index schema ok"

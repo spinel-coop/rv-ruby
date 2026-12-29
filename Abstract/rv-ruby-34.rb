@@ -1,4 +1,3 @@
-# typed: strict
 # frozen_string_literal: true
 
 require File.expand_path("../Abstract/rv-portable-formula", __dir__)
