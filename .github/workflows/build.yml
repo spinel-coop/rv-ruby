@@ -123,12 +123,6 @@ jobs:
           cd rubies
           brew rv-package --verbose "${flags[@]}" "$FORMULA"
 
-      - name: Upload rv Ruby
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: ${{ inputs.formula }}_${{ matrix.platform }}${{ inputs.sanitizers && '_asan_ubsan' || '' }}
-          path: ${{ github.workspace }}/rubies
-
       - name: Generate build attestation
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
@@ -160,3 +154,11 @@ jobs:
           fastly-service-id: ${{ vars.FASTLY_SERVICE_ID }}
           bot-client-id: ${{ secrets.RV_BOT_CLIENT_ID }}
           bot-private-key: ${{ secrets.RV_BOT_PRIVATE_KEY }}
+
+      # Upload artifacts on failures for possible debugging (90d retention)
+      - name: Upload rv Ruby
+        if: ${{ !cancelled() && hashFiles('rubies/*.tar.gz') != '' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ inputs.formula }}_${{ matrix.platform }}${{ inputs.sanitizers && '_asan_ubsan' || '' }}
+          path: ${{ github.workspace }}/rubies
