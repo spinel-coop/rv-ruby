@@ -1,0 +1,70 @@
+#!/usr/bin/env ruby
+# frozen_string_literal: true
+
+require "open3"
+require "optparse"
+
+load File.expand_path("publish", __dir__)
+load File.expand_path("index", __dir__)
+
+# Publish locally built rubies: upload them to the bucket, merge them into the
+# index, upload the index, purge changed keys from Fastly, then add tarballs and
+# checksum file to the rubies release that older versions of rv install from.
+# Safe to re-run. DIR holds built tarballs, usually rubies/.
+#
+# tools/release DIR [--bucket=rv-ruby] [--date=YYYYMMDD]
+#
+# Needs Fastly Object Storage, Fastly, and GitHub credentials to run:
+#  - AWS_ACCESS_KEY_ID
+#  - AWS_SECRET_ACCESS_KEY
+#  - AWS_REGION
+#  - AWS_ENDPOINT_URL
+#  - FASTLY_API_TOKEN
+#  - FASTLY_SERVICE_ID
+#  - GITHUB_TOKEN
+module Release
+  BUCKET = "rv-ruby"
+  RELEASE = "rubies"
+  INDEX = "index"
+
+  module_function
+
+  def run(argv, out: $stdout)
+    options = {}
+    parser = OptionParser.new do |opts|
+      opts.banner = "Usage: release DIR [--bucket=NAME] [--date=YYYYMMDD]"
+      opts.on("--bucket=NAME", "bucket to publish to (default #{BUCKET})")
+      opts.on("--date=YYYYMMDD", "the date the build id starts from (default today)")
+    end
+    args = parser.parse(argv, into: options)
+    abort parser.help if args.length != 1
+    abort "release needs FASTLY_API_TOKEN and FASTLY_SERVICE_ID" if
+      ENV["FASTLY_API_TOKEN"].to_s.empty? || ENV["FASTLY_SERVICE_ID"].to_s.empty?
+
+    dir = args.first
+    bucket = options[:bucket] || BUCKET
+    date = options[:date] || Time.now.utc.strftime("%Y%m%d")
+
+    Publish.run(["upload", "--bucket=#{bucket}", "--date=#{date}", dir], out: out)
+    Index.run(["--bucket=#{bucket}", "--out=#{INDEX}", "--upload"], out: out)
+    upload_release(dir)
+  end
+
+  def upload_release(dir)
+    tarballs = Dir.glob("ruby-[0-9]*.tar.gz", base: dir).sort.map { |name| File.join(dir, name) }
+    gh("release", "upload", RELEASE, *tarballs, "--clobber") unless tarballs.empty?
+
+    sums = Publish.release_sums(File.read(File.join(INDEX, "v1/SHA256SUMS")))
+    return if sums.empty?
+
+    File.write("SHA256SUMS", sums)
+    gh("release", "upload", RELEASE, "SHA256SUMS", "--clobber")
+  end
+
+  def gh(*args)
+    output, status = Open3.capture2e("gh", *args)
+    abort "gh #{args.join(" ")} failed: #{output}" unless status.success?
+  end
+end
+
+Release.run(ARGV) if $PROGRAM_NAME == __FILE__

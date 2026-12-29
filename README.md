@@ -31,9 +31,7 @@ To write the formula yourself, run `bin/rv-bump write`. Run `test/rv-bump-test` 
 
 [The release workflow](https://github.com/spinel-coop/rv-ruby/actions/workflows/release.yml) runs whenever a formula or abstract changes on `main`.
 
-The release workflow builds ruby versions when their formula changes, or when dependencies have changed. Builds are numbered by the date they were created, with multiple builds on the same day getting a number after the date. The workflow publishes every ruby as it is built. Any failed builds fail the final job, so the run is red until the build that failed is fixed and released again.
-
-After building and publishing each ruby version, the workflow regenerates the index that `rv` reads with `tools/index`, and adds the same files to the [`rubies` release](https://github.com/spinel-coop/rv-ruby/releases/tag/rubies) for versions of `rv` that still install from GitHub. 
+The release workflow builds ruby versions when their formula changes, or when dependencies have changed. Builds are numbered by the date they were created, with multiple builds on the same day getting a number after the date. The workflow uploads each individual ruby as it is built, adds an entry to the `rv.dev` index, and uploads to the GitHub release used by older `rv`. Any failed builds fail the final job, so the run is red until the build that failed is fixed and released again.
 
 The [daily workflow](https://github.com/spinel-coop/rv-ruby/actions/workflows/daily.yml) publishes `ruby-dev` from Ruby's master branch the same way. It also adds the tarballs to the `daily` release of [rv-ruby-dev](https://github.com/spinel-coop/rv-ruby-dev), which is where older versions of `rv` look for it.
 
@@ -46,19 +44,30 @@ You can also dispatch the workflow yourself. Set `formula` to build only the rub
 
 ### Build
 
-Run `brew portable-package ruby`. For macOS, this should ideally be inside an OS X 10.11 VM (so it is compatible with all working Homebrew macOS versions).
+Run `bin/setup`, then `bin/package 3.4.5` to build a ruby locally (or `bin/package-alpine rv-ruby@3.4.5` for Alpine). The tarball ends up in `rubies/`.
 
-### Upload
+### Release
 
-Copy the bottle `bottle*.tar.gz` and `bottle*.json` files into a directory on your local machine.
-
-Upload these files to GitHub releases:
+Set the Fastly bucket credentials, Fastly service API token, authenticate to GitHub:
 
 ```sh
-brew pr-upload --upload-only --root-url=https://github.com/spinel-coop/rv-ruby/releases/download/$VERSION
+export AWS_ACCESS_KEY_ID=...
+export AWS_SECRET_ACCESS_KEY=...
+export AWS_REGION=...
+export AWS_ENDPOINT_URL=https://$AWS_REGION.object.fastlystorage.app
+export AWS_REQUEST_CHECKSUM_CALCULATION=when_required AWS_RESPONSE_CHECKSUM_VALIDATION=when_required
+export FASTLY_API_TOKEN=...
+export FASTLY_SERVICE_ID=...
+export GITHUB_TOKEN=... # or `gh auth login`
 ```
 
-where `$VERSION` is the new package version.
+Then run:
+
+```sh
+tools/release rubies
+```
+
+That will upload the tarballs, update and purge the index, and add the tarballs and `SHA256SUMS` to the `rubies` release. Running it again is safe.
 </details>
 
 ## Rubies from other projects
