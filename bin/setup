@@ -2,13 +2,12 @@
 set -euo pipefail
 set -x
 
-DIRNAME="$(basename "$(pwd)")"
-if brew tap | grep -x "spinel-coop/$DIRNAME"; then
-  brew untap "spinel-coop/$DIRNAME" --force
+if brew tap | grep -x "spinel-coop/rv-ruby"; then
+  brew untap "spinel-coop/rv-ruby" --force
 fi
-brew tap "spinel-coop/$DIRNAME" .
-rm -rf "$(brew --repo)/Library/Taps/spinel-coop/homebrew-$DIRNAME"
-ln -sf "$(pwd)" "$(brew --repo)/Library/Taps/spinel-coop/homebrew-$DIRNAME"
+brew tap "spinel-coop/rv-ruby" .
+rm -rf "$(brew --repo)/Library/Taps/spinel-coop/homebrew-rv-ruby"
+ln -sf "$(pwd)" "$(brew --repo)/Library/Taps/spinel-coop/homebrew-rv-ruby"
 if brew help trust >/dev/null 2>&1; then
-  brew trust "spinel-coop/$DIRNAME"
+  brew trust "spinel-coop/rv-ruby"
 fi
