@@ -2,7 +2,8 @@
 # frozen_string_literal: true
 
 # A stand-in for the aws CLI that keeps a bucket in the directory named by FAKE_BUCKET.
-# Tests put this on PATH as `aws`.
+# Tests put this on PATH as `aws`. Only the calls tools/index and tools/publish make are
+# handled; anything else fails.
 require "fileutils"
 require "json"
 require "time"
@@ -16,6 +17,10 @@ end
 
 def objects
   Dir.glob("**/*", base: BUCKET).sort.select { |key| File.file?(File.join(BUCKET, key)) }
+end
+
+if (log = ENV["FAKE_AWS_LOG"])
+  File.open(log, "a") { |file| file.puts JSON.generate(ARGV) }
 end
 
 case ARGV[0, 2].join(" ")
@@ -32,17 +37,42 @@ when "s3 sync"
   FileUtils.mkdir_p(ARGV[3])
   FileUtils.cp_r(File.join(local(ARGV[2]), "."), ARGV[3]) if File.directory?(local(ARGV[2]))
 when "s3 cp"
-  if ARGV[3] == "-"
-    path = local(ARGV[2])
+  source, destination = ARGV[2], ARGV[3]
+  if source.start_with?("s3://") && destination.start_with?("s3://")
+    path = local(source)
+    unless File.file?(path)
+      warn "fatal error: An error occurred (404) when calling the HeadObject operation: Not Found"
+      exit 1
+    end
+    target = local(destination)
+    FileUtils.mkdir_p(File.dirname(target))
+    FileUtils.cp(path, target)
+  elsif ARGV.include?("--recursive")
+    excludes = ARGV.each_index.select { |i| ARGV[i] == "--exclude" }.map { |i| ARGV[i + 1] }
+    marker = File.join(File.dirname(BUCKET), ".dropped-index")
+    drop = ENV["FAKE_AWS_DROP_INDEX_ONCE"] && !File.exist?(marker)
+    Dir.glob("**/*", base: source).each do |relative|
+      next unless File.file?(File.join(source, relative))
+      next if excludes.any? { |pattern| File.fnmatch(pattern, relative) }
+      if drop && relative == "v1/index.json"
+        File.write(marker, "")
+        next
+      end
+      target = File.join(local(destination), relative)
+      FileUtils.mkdir_p(File.dirname(target))
+      FileUtils.cp(File.join(source, relative), target)
+    end
+  elsif destination == "-"
+    path = local(source)
     unless File.file?(path)
       warn "fatal error: An error occurred (404) when calling the HeadObject operation: Not Found"
       exit 1
     end
     $stdout.write(File.read(path))
   else
-    path = local(ARGV[3])
+    path = local(destination)
     FileUtils.mkdir_p(File.dirname(path))
-    FileUtils.cp(ARGV[2], path)
+    FileUtils.cp(source, path)
   end
 else
   warn "fake aws: #{ARGV.join(" ")}"

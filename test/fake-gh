@@ -1,0 +1,8 @@
+#!/usr/bin/env ruby
+# frozen_string_literal: true
+
+# A stand-in for the gh CLI that records each call in the file named by FAKE_GH_LOG.
+require "json"
+
+File.open(ENV.fetch("FAKE_GH_LOG"), "a") { |file| file.puts JSON.generate(ARGV) }
+exit 1 if ENV["FAKE_GH_FAIL"] == "1"

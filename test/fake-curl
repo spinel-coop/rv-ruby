@@ -1,0 +1,7 @@
+#!/usr/bin/env ruby
+# frozen_string_literal: true
+
+# A stand-in for the curl CLI that records each call in the file named by FAKE_CURL_LOG.
+require "json"
+
+File.open(ENV.fetch("FAKE_CURL_LOG"), "a") { |file| file.puts JSON.generate(ARGV) }
