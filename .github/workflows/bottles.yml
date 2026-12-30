@@ -86,6 +86,11 @@ jobs:
       - name: Set up Homebrew
         uses: $/.github/actions/setup-homebrew
 
+      - name: Install dependencies
+        env:
+          FORMULA: ${{ matrix.formula }}
+        run: brew install --only-dependencies "$FORMULA"
+
       - name: Install formula
         env:
           FORMULA: ${{ matrix.formula }}
