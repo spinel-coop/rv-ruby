@@ -62,9 +62,9 @@ jobs:
           - platform: macos-arm
             runner: namespace-profile-ruby-macos-arm
           - platform: linux-x86
-            runner: namespace-profile-ruby-linux-x86
+            runner: "namespace-profile-ruby-linux-x86;linux.landlock=enabled"
           - platform: linux-arm
-            runner: namespace-profile-ruby-linux-arm
+            runner: "namespace-profile-ruby-linux-arm;linux.landlock=enabled"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

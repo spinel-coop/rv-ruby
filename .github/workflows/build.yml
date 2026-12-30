@@ -54,9 +54,9 @@ jobs:
           - platform: macos-arm
             runner: namespace-profile-ruby-macos-arm
           - platform: linux-x86
-            runner: namespace-profile-ruby-linux-x86
+            runner: "namespace-profile-ruby-linux-x86;linux.landlock=enabled"
           - platform: linux-arm
-            runner: namespace-profile-ruby-linux-arm
+            runner: "namespace-profile-ruby-linux-arm;linux.landlock=enabled"
       fail-fast: false
     runs-on: ${{ matrix.runner }}
     steps:
