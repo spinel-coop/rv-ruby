@@ -208,6 +208,8 @@ jobs:
           merge-multiple: true
 
       - name: Commit bottle blocks
+        env:
+          BRANCH: ${{ github.ref_name }}
         run: bin/bottle-commit bottles bottles/landed.json
 
       - name: Find rubies to rebuild
@@ -217,6 +219,7 @@ jobs:
           echo "rubies=$rubies" >> "$GITHUB_OUTPUT"
 
       - name: Dispatch release workflow to rebuild rubies
+        if: ${{ github.ref_name == 'main' }}
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
           RUBIES: ${{ steps.dependents.outputs.rubies }}

@@ -91,12 +91,14 @@ json_paths = Dir.children(dir)
                 .map { |name| File.join(dir, name) }
 fail!("no *.bottle.json files in #{dir}") if json_paths.empty?
 
+BRANCH = ENV.fetch("BRANCH", "main").freeze
+
 attempt = 0
 loop do
   attempt += 1
 
-  run!("git", "fetch", "origin", "main")
-  run!("git", "switch", "--force-create", "main", "origin/main")
+  run!("git", "fetch", "origin", BRANCH)
+  run!("git", "switch", "--force-create", BRANCH, "origin/#{BRANCH}")
 
   valid = json_paths.reject do |path|
     reason = stale_reason(path)
@@ -125,7 +127,7 @@ loop do
 
   run!("git", "commit", "-m", BOTTLE_COMMIT_SUBJECT)
 
-  if system("git", "push", "origin", "main")
+  if system("git", "push", "origin", "HEAD:#{BRANCH}")
     write_names(output_path, bottle_names(valid))
     exit 0
   end
