@@ -1,0 +1,45 @@
+#!/bin/bash
+set -euo pipefail
+
+cd "$(dirname "${BASH_SOURCE[0]}")/.."
+
+NAME="${1:-}"
+if [[ -z "$NAME" || "$NAME" == -* ]]; then
+  echo "usage: bin/bottle FORMULA" >&2
+  echo "example: bin/bottle ncurses" >&2
+  exit 1
+fi
+
+if [[ "$NAME" == rv-portable-* ]]; then
+  FORMULA="$NAME"
+else
+  FORMULA="rv-portable-$NAME"
+fi
+
+if [[ ! -f "Formula/${FORMULA}.rb" ]]; then
+  echo "no such portable formula: ${FORMULA}" >&2
+  exit 1
+fi
+
+export HOMEBREW_DEVELOPER=1
+export HOMEBREW_NO_AUTO_UPDATE=1
+export HOMEBREW_NO_ASK=true
+
+bin/setup
+bin/set-bottle-base "$(git rev-parse HEAD)"
+
+mkdir -p bottles
+
+(
+  cd bottles
+
+  brew uninstall --force "$FORMULA" >/dev/null 2>&1 || true
+  brew install --only-dependencies "$FORMULA"
+  brew install --build-bottle "$FORMULA"
+  brew test "$FORMULA"
+  brew bottle --json \
+    --root-url=https://ghcr.io/v2/spinel-coop/rv-ruby \
+    "$FORMULA"
+)
+
+echo "Bottle written to: $(pwd)/bottles"

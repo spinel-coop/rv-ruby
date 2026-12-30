@@ -35,17 +35,6 @@ module RvPortableFormulaMixin
 
   def install
     if OS.mac?
-      if OS::Mac.version > TARGET_MACOS
-        target_macos_humanized = TARGET_MACOS.to_s.tr("_", " ").split.map(&:capitalize).join(" ")
-
-        opoo <<~EOS
-          You are building portable formula on #{OS::Mac.version}.
-          As result, formula won't be able to work on older macOS versions.
-          It's recommended to build this formula on macOS #{target_macos_humanized}
-          (the oldest version that can run Homebrew).
-        EOS
-      end
-
       # Always prefer to linking to portable libs.
       ENV.append "LDFLAGS", "-Wl,-search_paths_first"
 
@@ -69,7 +58,7 @@ module RvPortableFormulaMixin
   end
 
   def test
-    %x{#{HOMEBREW_BREW_FILE} help trust >/dev/null 2>&1 && #{HOMEBREW_BREW_FILE} trust --formula #{full_name}}
+    `#{HOMEBREW_BREW_FILE} help trust >/dev/null 2>&1 && #{HOMEBREW_BREW_FILE} trust --formula #{full_name}`
     linkage = shell_output("#{HOMEBREW_BREW_FILE} linkage #{full_name}")
     homebrew_libraries = linkage[/^Homebrew libraries:\n((?:  .*\n)*)/, 1].to_s.lines.map(&:strip)
     # Libraries shipped inside our own keg (e.g. the ASan runtime) keep it self-contained.

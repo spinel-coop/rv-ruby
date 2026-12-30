@@ -35,7 +35,6 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: main
           fetch-depth: 0
           persist-credentials: false
 
@@ -63,9 +62,9 @@ jobs:
           - platform: macos-arm
             runner: namespace-profile-ruby-macos-arm
           - platform: linux-x86
-            runner: namespace-profile-ruby-linux-x86
+            runner: "namespace-profile-ruby-linux-x86;linux.landlock=enabled"
           - platform: linux-arm
-            runner: namespace-profile-ruby-linux-arm
+            runner: "namespace-profile-ruby-linux-arm;linux.landlock=enabled"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -86,6 +85,11 @@ jobs:
 
       - name: Set up Homebrew
         uses: $/.github/actions/setup-homebrew
+
+      - name: Install dependencies
+        env:
+          FORMULA: ${{ matrix.formula }}
+        run: brew install --only-dependencies "$FORMULA"
 
       - name: Install formula
         env:
@@ -180,7 +184,6 @@ jobs:
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: main
           fetch-depth: 0
           persist-credentials: false
 
@@ -205,6 +208,8 @@ jobs:
           merge-multiple: true
 
       - name: Commit bottle blocks
+        env:
+          BRANCH: ${{ github.ref_name }}
         run: bin/bottle-commit bottles bottles/landed.json
 
       - name: Find rubies to rebuild
@@ -214,6 +219,7 @@ jobs:
           echo "rubies=$rubies" >> "$GITHUB_OUTPUT"
 
       - name: Dispatch release workflow to rebuild rubies
+        if: ${{ github.ref_name == 'main' }}
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
           RUBIES: ${{ steps.dependents.outputs.rubies }}
