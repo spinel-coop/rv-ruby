@@ -12,6 +12,10 @@ First, [install `rv`](https://github.com/spinel-coop/rv), and then run `rv ruby 
 - Run e.g. `bin/package 3.4.5` to build Ruby 3.4.5 locally with YJIT.
 - Run e.g. `bin/package-alpine rv-ruby@3.4.5` to use Docker to build Ruby 3.4.5 on Alpine Linux with musl libc.
 
+## Portable bottles
+
+The libraries that Ruby needs to build, like `openssl`, `libyaml`, and others, are all built by Homebrew into bottles and uploaded to GHCR for later use during actual Ruby builds. The library formulas are updated automatically by the updater flow, and once new bottles have been built, new Rubies are built and published using those bottles.
+
 ## Sanitizer builds
 
 Ruby 3.4 and later can also be built with AddressSanitizer and UndefinedBehaviorSanitizer, for finding memory errors in Ruby and in native extensions. These builds are much slower and are never installed by default.
