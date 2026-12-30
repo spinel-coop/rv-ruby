@@ -30,8 +30,8 @@ class RvPortableLibedit < RvPortableFormula
         return (el == NULL);
       }
     EOS
-    ncurses = OS.linux? ? "-L#{Formula["rv-portable-ncurses"].opt_lib}" : "-lncurses"
-    system ENV.cc, "test.c", "-o", "test", "-L#{lib}", "-ledit", "-I#{include}", ncurses
+    ncurses = OS.linux? ? ["-L#{Formula["rv-portable-ncurses"].opt_lib}", "-lncurses"] : ["-lncurses"]
+    system ENV.cc, "test.c", "-o", "test", "-L#{lib}", "-ledit", "-I#{include}", *ncurses
     system "./test"
   end
 end
