@@ -20,7 +20,7 @@ runs:
 
     - name: Configure cache dirs
       shell: bash
-      run: |
+      run: | # zizmor: ignore[github-env] NSC_CACHE_PATH comes from the trusted runner; no dangerous triggers call this action
         cache_path="${NSC_CACHE_PATH:-/tmp}"
         echo "HOMEBREW_CACHE=${cache_path}/homebrew" >> "$GITHUB_ENV"
         echo "HOMEBREW_RUSTUP_HOME=${cache_path}/homebrew/rustup" >> "$GITHUB_ENV"
