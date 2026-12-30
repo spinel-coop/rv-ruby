@@ -5,8 +5,8 @@ on:
     branches:
       - main
     paths:
-      - "Formula/**"
-      - "Abstract/**"
+      - "Formula/rv-ruby@*.rb"
+      - "Abstract/rv-ruby*.rb"
   workflow_call:
     inputs:
       formula:
@@ -32,6 +32,11 @@ on:
       formula:
         required: false
         type: string
+      formulas:
+        description: "Internal: exact Ruby formula names as a JSON array"
+        required: false
+        type: string
+        default: ""
       sanitizers:
         description: "Also build ASan+UBSan variants of Ruby 3.4+ (macOS and glibc Linux only)"
         required: false
@@ -61,30 +66,13 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
+      - uses: ruby/setup-ruby@d04e0ade5751d863a3a446549819cebffb0a6973 # v1.349.0
       - id: setup
         env:
           FORMULA_FILTER: ${{ inputs.formula }}
+          FORMULAS: ${{ inputs.formulas }}
           BEFORE: ${{ github.event.before }}
-        run: |
-          list=$(ls Formula/rv-ruby* | jq --raw-input | jq --slurp --compact-output 'map(. |= .[8:-3])')
-          if [[ -n "$FORMULA_FILTER" ]]; then
-            # if we passed a string, only build matches
-            list=$(echo "$list" | jq --compact-output --arg f "$FORMULA_FILTER" 'map(select(. | contains($f)))')
-          elif [[ "$GITHUB_EVENT_NAME" == "push" && -z "$(git diff --name-only "$BEFORE..$GITHUB_SHA" -- Abstract 'Formula/rv-portable-*')" ]]; then
-            # a push that only edits rubies builds just those
-            list=$(bin/edited-formulas "$BEFORE..$GITHUB_SHA")
-          else
-            # an abstract or a portable library changes every ruby, so build all but rv-ruby-dev
-            list=${list/'"'rv-ruby-dev'"',/}
-          fi
-          echo 'setting $formulas to:'
-          echo "$list"
-          echo formulas=$list >> "$GITHUB_OUTPUT"
-          # Sanitizer builds need Ruby 3.4+ (the RvRuby34 and RvRuby abstract formulae)
-          sanitizer_list=$(grep -lE '< RvRuby(34)?$' Formula/rv-ruby* | jq --raw-input | jq --slurp --compact-output --argjson list "$list" 'map(.[8:-3]) | map(select(. as $f | $list | index($f)))')
-          echo 'setting $sanitizer_formulas to:'
-          echo "$sanitizer_list"
-          echo sanitizer_formulas=$sanitizer_list >> "$GITHUB_OUTPUT"
+        run: bin/release-plan >> "$GITHUB_OUTPUT"
 
   # Build and publish each Ruby as we go
   build-homebrew:
@@ -175,8 +163,6 @@ jobs:
           persist-credentials: false
 
       - uses: ruby/setup-ruby@d04e0ade5751d863a3a446549819cebffb0a6973 # v1.349.0
-        with:
-          ruby-version: "3.4"
 
       # The rubies are already up, so a failure here leaves the old index in place
       - name: Publish the index

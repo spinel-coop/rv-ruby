@@ -1,0 +1,161 @@
+#!/usr/bin/env ruby
+# frozen_string_literal: true
+
+require "minitest/autorun"
+require "fileutils"
+require "json"
+require "open3"
+require "tmpdir"
+require_relative "workflow_test_helper"
+
+class ReleasePlanTest < Minitest::Test
+  include WorkflowTestHelper
+
+  PLAN = File.expand_path("../bin/release-plan", __dir__).freeze
+  RUBY_32 = "Formula/rv-ruby@3.2.1.rb"
+  RUBY_34 = "Formula/rv-ruby@3.4.1.rb"
+  RUBY_40 = "Formula/rv-ruby@4.0.1.rb"
+  RUBY_DEV = "Formula/rv-ruby-dev.rb"
+  ABSTRACT = "Abstract/rv-ruby.rb"
+  PORTABLE = "Formula/rv-portable-zlib.rb"
+  RELEASE_RUBIES = %w[rv-ruby@3.2.1 rv-ruby@3.4.1 rv-ruby@4.0.1].freeze
+
+  def setup
+    @tmp = Dir.mktmpdir
+    @repo = File.join(@tmp, "repo")
+    FileUtils.mkdir_p([File.join(@repo, "Formula"), File.join(@repo, "Abstract")])
+
+    write_fixture(RUBY_32, "class RvRubyAT321 < RvRuby32\nend\n")
+    write_fixture(RUBY_34, "class RvRubyAT341 < RvRuby34\nend\n")
+    write_fixture(RUBY_40, "class RvRubyAT401 < RvRuby\nend\n")
+    write_fixture(RUBY_DEV, "class RvRubyDev < RvRubyDev\nend\n")
+    write_fixture(ABSTRACT, "class RvRuby < Formula\nend\n")
+    write_fixture(PORTABLE, "class RvPortableZlib < RvPortableFormula\nend\n")
+
+    git("init", "--quiet", "-b", "main")
+    git("config", "user.name", "Release Plan Test")
+    git("config", "user.email", "release-plan@example.com")
+    git("add", "Formula", "Abstract")
+    git("commit", "--quiet", "-m", "base")
+    @base = git("rev-parse", "HEAD")
+  end
+
+  def teardown
+    FileUtils.rm_rf(@tmp)
+  end
+
+  def test_push_ruby_formula_edit_selects_only_edited_ruby
+    sha = commit_edits([RUBY_34], "bump ruby 3.4.1")
+
+    out, status, outputs = run_plan(event: "push", before: @base, sha: sha)
+
+    assert status.success?, "release-plan failed: #{out}"
+    assert_equal ["rv-ruby@3.4.1"], selected(outputs)
+    assert_includes sanitizers(outputs), "rv-ruby@3.4.1"
+  end
+
+  def test_push_abstract_edit_selects_all_except_dev
+    sha = commit_edits([ABSTRACT], "update ruby abstract")
+
+    out, status, outputs = run_plan(event: "push", before: @base, sha: sha)
+
+    assert status.success?, "release-plan failed: #{out}"
+    assert_equal RELEASE_RUBIES.sort, selected(outputs).sort
+    refute_includes selected(outputs), "rv-ruby-dev"
+    assert_equal %w[rv-ruby@3.4.1 rv-ruby@4.0.1], sanitizers(outputs)
+  end
+
+  def test_push_portable_only_change_selects_no_rubies
+    sha = commit_edits([PORTABLE], "update portable zlib")
+
+    out, status, outputs = run_plan(event: "push", before: @base, sha: sha)
+
+    assert status.success?, "release-plan failed: #{out}"
+    assert_equal [], selected(outputs)
+    assert_equal [], sanitizers(outputs)
+  end
+
+  def test_dispatch_filter_and_empty_filter
+    _out, status, outputs = run_plan(event: "workflow_dispatch", filter: "rv-ruby@3.4")
+    assert status.success?
+    assert_equal ["rv-ruby@3.4.1"], selected(outputs)
+
+    _out, status, outputs = run_plan(event: "workflow_dispatch", filter: "")
+    assert status.success?
+    assert_equal RELEASE_RUBIES.sort, selected(outputs).sort
+    refute_includes selected(outputs), "rv-ruby-dev"
+
+    _out, status, outputs = run_plan(event: "workflow_dispatch", filter: "rv-ruby-dev")
+    assert status.success?
+    assert_equal ["rv-ruby-dev"], selected(outputs)
+  end
+
+  def test_dispatch_exact_formula_list
+    out, status, outputs = run_plan(event: "workflow_dispatch",
+                                     formulas: '["rv-ruby@3.4.1","rv-ruby@4.0.1"]')
+
+    assert status.success?, "release-plan failed: #{out}"
+    assert_equal %w[rv-ruby@3.4.1 rv-ruby@4.0.1], selected(outputs).sort
+    assert_equal %w[rv-ruby@3.4.1 rv-ruby@4.0.1], sanitizers(outputs)
+  end
+
+  def test_dispatch_exact_formula_list_dedupes
+    out, status, outputs = run_plan(event: "workflow_dispatch",
+                                     formulas: '["rv-ruby@3.4.1","rv-ruby@3.4.1"]')
+
+    assert status.success?, "release-plan failed: #{out}"
+    assert_equal ["rv-ruby@3.4.1"], selected(outputs)
+  end
+
+  def test_dispatch_rejects_bad_formula_lists
+    [
+      "not-json",
+      "{}",
+      "[]",
+      '["rv-ruby-dev"]',
+      '["rv-ruby@9.9.9"]',
+      '["rv-ruby@3.4.1", 1]',
+      '["rv-ruby@3.4.1\nrv-ruby@4.0.1"]',
+    ].each do |formulas|
+      out, status, _outputs = run_plan(event: "workflow_dispatch", formulas: formulas)
+      refute status.success?, "formulas=#{formulas} should fail: #{out}"
+    end
+
+    out, status, _outputs = run_plan(event: "workflow_dispatch",
+                                      filter: "rv-ruby@3.4",
+                                      formulas: '["rv-ruby@3.4.1"]')
+    refute status.success?, "both formula inputs should fail: #{out}"
+  end
+
+  def test_dispatch_empty_filter_sanitizers_exclude_ruby_32
+    out, status, outputs = run_plan(event: "workflow_dispatch", filter: "")
+
+    assert status.success?, "release-plan failed: #{out}"
+    assert_equal RELEASE_RUBIES.sort, selected(outputs).sort
+    assert_equal %w[rv-ruby@3.4.1 rv-ruby@4.0.1], sanitizers(outputs)
+  end
+
+  private
+
+  def run_plan(event:, filter: "", formulas: "", before: @base, sha: nil)
+    sha ||= git("rev-parse", "HEAD")
+
+    env = {
+      "GITHUB_EVENT_NAME" => event,
+      "BEFORE"            => before,
+      "GITHUB_SHA"        => sha,
+      "FORMULA_FILTER"    => filter,
+      "FORMULAS"          => formulas,
+    }
+    out, err, status = Open3.capture3(env, PLAN, chdir: @repo)
+    [out + err, status, outputs_from_text(out)]
+  end
+
+  def selected(outputs)
+    json_output(outputs, "formulas")
+  end
+
+  def sanitizers(outputs)
+    json_output(outputs, "sanitizer_formulas")
+  end
+end

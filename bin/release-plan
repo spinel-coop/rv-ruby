@@ -1,0 +1,87 @@
+#!/usr/bin/env ruby
+# frozen_string_literal: true
+
+require "json"
+require "open3"
+
+# Detects which Ruby formula to build, and writes the list as GitHub stdout.
+FORMULA_PATTERN = /\Arv-ruby@[A-Za-z0-9._-]+\z/
+SANITIZER_PATTERN = /< RvRuby(?:34)?\z/
+CANDIDATE_GLOB = "Formula/rv-ruby*.rb"
+ABSTRACT_GLOB = "Abstract/rv-ruby*.rb"
+CHANGED_RUBY_GLOB = "Formula/rv-ruby@*.rb"
+DEV_FORMULA = "rv-ruby-dev"
+
+def fail!(message)
+  warn "release-plan: #{message}"
+  exit 1
+end
+
+def candidates
+  Dir.glob(CANDIDATE_GLOB).sort.map { |path| File.basename(path, ".rb") }
+end
+
+def diff_names(range, pathspec, diff_filter: nil)
+  args = ["git", "diff", "--name-only"]
+  args << "--diff-filter=#{diff_filter}" if diff_filter
+  args += [range, "--", pathspec]
+  out, err, status = Open3.capture3(*args)
+  fail!("git #{args.join(" ")} failed: #{err}") unless status.success?
+
+  out.lines(chomp: true)
+end
+
+def parse_formulas(value)
+  parsed = JSON.parse(value)
+  valid = parsed.is_a?(Array) && !parsed.empty? &&
+          parsed.all? { |name| name.is_a?(String) && name.match?(FORMULA_PATTERN) }
+  fail!("formulas must be a JSON array of released ruby names (rv-ruby@<version>).") unless valid
+
+  parsed.uniq.sort
+rescue JSON::ParserError
+  fail!("formulas must be a JSON array of released ruby names (rv-ruby@<version>).")
+end
+
+def select_formulas(all, event:, before:, sha:, filter:, formulas:)
+  if !formulas.empty?
+    fail!("Pass formulas or formula, not both.") unless filter.empty?
+
+    names = parse_formulas(formulas)
+    names.each do |name|
+      fail!("formulas names a formula that doesn't exist: #{name}") unless File.file?("Formula/#{name}.rb")
+    end
+    names
+  elsif !filter.empty?
+    all.select { |name| name.include?(filter) }
+  elsif event == "push" && diff_names("#{before}..#{sha}", ABSTRACT_GLOB).empty?
+    diff_names("#{before}..#{sha}", CHANGED_RUBY_GLOB, diff_filter: "d").map do |path|
+      File.basename(path, ".rb")
+    end
+  else
+    all.reject { |name| name == DEV_FORMULA }
+  end
+end
+
+def sanitizer_formulas(formulas)
+  formulas.select do |name|
+    File.foreach("Formula/#{name}.rb").any? { |line| line.chomp.match?(SANITIZER_PATTERN) }
+  end
+end
+
+all = candidates
+selected = select_formulas(
+  all,
+  event:    ENV.fetch("GITHUB_EVENT_NAME", ""),
+  before:   ENV.fetch("BEFORE", ""),
+  sha:      ENV.fetch("GITHUB_SHA", ""),
+  filter:   ENV.fetch("FORMULA_FILTER", ""),
+  formulas: ENV.fetch("FORMULAS", ""),
+)
+sanitizers = sanitizer_formulas(selected)
+
+warn "setting $formulas to:"
+warn JSON.generate(selected)
+warn "setting $sanitizer_formulas to:"
+warn JSON.generate(sanitizers)
+puts "formulas=#{JSON.generate(selected)}"
+puts "sanitizer_formulas=#{JSON.generate(sanitizers)}"
