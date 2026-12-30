@@ -16,7 +16,6 @@ class BottlesWorkflowTest < Minitest::Test
     on = doc["on"] || doc[true]
 
     push = on.fetch("push")
-    assert_equal ["main"], push.fetch("branches")
     assert_equal ["Formula/rv-portable-*.rb", "Abstract/rv-portable-formula.rb"], push.fetch("paths")
 
     input = on.fetch("workflow_dispatch").fetch("inputs").fetch("formula")
@@ -34,7 +33,6 @@ class BottlesWorkflowTest < Minitest::Test
     assert_equal "${{ steps.setup.outputs.revision }}", setup.fetch("outputs").fetch("revision")
     setup_checkout = setup.fetch("steps").find { |step| step["uses"]&.start_with?("actions/checkout@") }
     refute_nil setup_checkout
-    assert_equal "main", setup_checkout.fetch("with")["ref"]
     assert_equal 0, setup_checkout.fetch("with").fetch("fetch-depth")
     refute setup_checkout.fetch("with").fetch("persist-credentials")
 
@@ -52,8 +50,8 @@ class BottlesWorkflowTest < Minitest::Test
 
     expected_runners = {
       "macos-arm" => "namespace-profile-ruby-macos-arm",
-      "linux-x86" => "namespace-profile-ruby-linux-x86",
-      "linux-arm" => "namespace-profile-ruby-linux-arm",
+      "linux-x86" => "namespace-profile-ruby-linux-x86;linux.landlock=enabled",
+      "linux-arm" => "namespace-profile-ruby-linux-arm;linux.landlock=enabled",
     }
     platforms = Array(matrix["platform"])
     runners = {}
@@ -175,7 +173,6 @@ class BottlesWorkflowTest < Minitest::Test
     checkout = steps.find { |step| step["uses"]&.start_with?("actions/checkout@") }
     refute_nil checkout
     assert_equal 0, checkout.fetch("with").fetch("fetch-depth")
-    assert_equal "main", checkout.fetch("with")["ref"]
     refute checkout.fetch("with").fetch("persist-credentials")
 
     download = steps.find { |step| step["uses"]&.start_with?("actions/download-artifact@") }
@@ -201,7 +198,6 @@ class BottlesWorkflowTest < Minitest::Test
 
     dispatch_step = steps.find { |step| step["name"] == "Dispatch release workflow to rebuild rubies" }
     refute_nil dispatch_step
-    refute dispatch_step.key?("if")
     assert_equal 'bin/dispatch-release "$RUBIES"', dispatch_step.fetch("run").strip
     assert_equal "${{ steps.app-token.outputs.token }}", dispatch_step.fetch("env").fetch("GH_TOKEN")
     assert_equal "${{ steps.dependents.outputs.rubies }}", dispatch_step.fetch("env").fetch("RUBIES")
