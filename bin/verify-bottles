@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+: "${FORMULAE:?FORMULAE is required}"
+
+while IFS= read -r formula; do
+  [[ -n "$formula" ]] || continue
+  image=$(printf '%s' "$formula" | tr '@+' '/x')
+  package="rv-ruby/${image}"
+  settings="https://github.com/orgs/spinel-coop/packages/container/package/${package//\//%2F}/settings"
+  url="https://ghcr.io/token?service=ghcr.io&scope=repository:spinel-coop/${package}:pull"
+  if ! response=$(curl -fsS "$url"); then
+    echo "::error::Anonymous pull token request failed for package ${package}. Make it Public in the package settings: ${settings}"
+    exit 1
+  fi
+  token=$(printf '%s' "$response" | jq --raw-output '.token // empty' 2>/dev/null || true)
+  if [[ -z "$token" ]]; then
+    echo "::error::Anonymous pull token denied for package ${package}. Make it Public in the package settings: ${settings}"
+    exit 1
+  fi
+done < <(printf '%s' "$FORMULAE" | jq --raw-output '.[]')

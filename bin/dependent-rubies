@@ -1,0 +1,71 @@
+#!/usr/bin/env ruby
+# frozen_string_literal: true
+
+require "json"
+require "open3"
+
+# The (os, arch) platforms portable bottles are built for
+PLATFORMS = [
+  ["linux", "x86_64"],
+  ["linux", "arm64"],
+  ["macos", "arm64"],
+].freeze
+
+def fail!(message)
+  warn "dependent-rubies: #{message}"
+  exit 1
+end
+
+# The formula names written by bin/bottle-commit, as an array of strings.
+def bottle_names(path)
+  JSON.parse(File.read(path)).tap do |names|
+    fail!("#{path} is not a JSON array of formula names") unless names.is_a?(Array)
+    fail!("#{path} contains non-string entries") unless names.all?(String)
+  end
+rescue JSON::ParserError
+  fail!("#{path} is not valid JSON")
+rescue SystemCallError
+  fail!("cannot read #{path}")
+end
+
+# The Ruby formulae we might want to rebuild.
+def candidate_names
+  Dir["Formula/rv-ruby@*.rb"].map { |path| File.basename(path, ".rb") }.sort
+end
+
+# Dependencies per formula and platform, from `brew deps --for-each`.
+def dependencies_for(os, arch, candidates)
+  out, err, status = Open3.capture3(
+    { "HOMEBREW_NO_ENV_HINTS" => "1" },
+    "brew", "deps", "--include-build", "--for-each", "--os=#{os}", "--arch=#{arch}", *candidates
+  )
+  fail!("brew deps --os=#{os} --arch=#{arch} failed: #{err}") unless status.success?
+
+  deps = {}
+  out.each_line do |line|
+    full_name, list = line.strip.split(":", 2)
+    next if list.nil?
+
+    deps[full_name.split("/").last] = list.split
+  end
+  deps
+end
+
+fail!("usage: dependent-rubies JSON") unless ARGV.length == 1
+
+names = bottle_names(ARGV.fetch(0))
+if names.empty?
+  puts "[]"
+  exit 0
+end
+
+candidates = candidate_names
+dependencies = candidates.to_h { |name| [name, []] }
+PLATFORMS.each do |os, arch|
+  dependencies_for(os, arch, candidates).each do |name, list|
+    (dependencies[name] ||= []).concat(list)
+  end
+end
+
+selected = candidates.select { |name| !(dependencies[name] & names).empty? }
+puts JSON.generate(selected.uniq.sort)

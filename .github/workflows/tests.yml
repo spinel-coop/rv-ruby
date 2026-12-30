@@ -39,6 +39,11 @@ jobs:
       - run: test/release-test
       - run: test/release-plan-test
       - run: test/release-workflow-test
+      - run: test/bottle-commit-test
+      - run: test/dependent-rubies-test
+      - run: test/bottles-workflow-test
+      - run: test/bottles-plan-test
+      - run: test/bottles-scripts-test
 
   list_edited_formulas:
     runs-on: namespace-profile-ruby-linux-x86

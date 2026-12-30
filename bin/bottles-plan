@@ -1,0 +1,52 @@
+#!/usr/bin/env ruby
+# frozen_string_literal: true
+
+require "json"
+require "open3"
+
+# Choose which bottles to build, from what revision. Prints GitHub stdout.
+CANDIDATE_GLOB = "Formula/rv-portable-*.rb"
+MIXIN_PATH = "Abstract/rv-portable-formula.rb"
+BOTTLE_COMMIT_SUBJECT = "bottle the portable formulae [skip ci]"
+
+def fail!(message)
+  warn "bottles-plan: #{message}"
+  exit 1
+end
+
+def git_output(*args)
+  out, err, status = Open3.capture3(*args)
+  fail!("git #{args.join(" ")} failed: #{err}") unless status.success?
+
+  out
+end
+
+def candidates
+  Dir.glob(CANDIDATE_GLOB).sort.map { |path| File.basename(path, ".rb") }
+end
+
+def select_formulas(all, event, filter)
+  if event == "workflow_dispatch"
+    return all if filter.empty?
+
+    matched = all.select { |name| name.include?(filter) }
+    fail!("no portable formula matches filter: #{filter}") if matched.empty?
+    matched
+  else
+    all.select do |name|
+      path = "Formula/#{name}.rb"
+      subject = git_output("git", "log", "-1", "--format=%s", "HEAD", "--", path, MIXIN_PATH).chomp
+      subject != BOTTLE_COMMIT_SUBJECT
+    end
+  end
+end
+
+event = ENV.fetch("GITHUB_EVENT_NAME", "")
+filter = ENV.fetch("FORMULA_FILTER", "")
+list = select_formulas(candidates, event, filter)
+revision = git_output("git", "rev-parse", "HEAD").strip
+
+warn "setting $formulae to:"
+warn JSON.generate(list)
+puts "formulae=#{JSON.generate(list)}"
+puts "revision=#{revision}"

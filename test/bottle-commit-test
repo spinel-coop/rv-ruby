@@ -1,0 +1,397 @@
+#!/usr/bin/env ruby
+# frozen_string_literal: true
+
+require "minitest/autorun"
+require "fileutils"
+require "json"
+require "open3"
+require "tmpdir"
+
+class BottleCommitTest < Minitest::Test
+  BIN = File.expand_path("../bin/bottle-commit", __dir__).freeze
+  SUBJECT = "bottle the portable formulae [skip ci]"
+  ZLIB = "Formula/rv-portable-zlib.rb"
+  OPENSSL = "Formula/rv-portable-openssl@3.5.rb"
+  MIXIN = "Abstract/rv-portable-formula.rb"
+
+  def setup
+    @tmp = Dir.mktmpdir
+    @origin = File.join(@tmp, "origin.git")
+    @repo = File.join(@tmp, "repo")
+    @stub_bin = File.join(@tmp, "bin")
+    @brew_log = File.join(@tmp, "brew.log")
+
+    FileUtils.mkdir_p(@stub_bin)
+    write_stub_brew
+
+    git("init", "--quiet", "--bare", @origin, chdir: @tmp)
+    git("symbolic-ref", "HEAD", "refs/heads/main", chdir: @origin)
+    git("init", "--quiet", "-b", "main", @repo, chdir: @tmp)
+    git("config", "user.name", "Bottle Test", chdir: @repo)
+    git("config", "user.email", "bottle@example.com", chdir: @repo)
+
+    FileUtils.mkdir_p([File.join(@repo, "Formula"), File.join(@repo, "Abstract")])
+    File.write(File.join(@repo, ZLIB), "class RvPortableZlib < RvPortableFormula\nend\n")
+    File.write(File.join(@repo, OPENSSL), "class RvPortableOpensslAT35 < RvPortableFormula\nend\n")
+    File.write(File.join(@repo, MIXIN), "class RvPortableFormula\nend\n")
+    git("add", ZLIB, OPENSSL, MIXIN, chdir: @repo)
+    git("commit", "--quiet", "-m", "base", chdir: @repo)
+    @base = git("rev-parse", "HEAD", chdir: @repo)
+
+    git("remote", "add", "origin", @origin, chdir: @repo)
+    git("push", "--quiet", "origin", "main", chdir: @repo)
+  end
+
+  def teardown
+    FileUtils.rm_rf(@tmp)
+  end
+
+  def test_commits_and_pushes_valid_bottle_blocks
+    write_json("zlib.bottle.json", name: "rv-portable-zlib", version: "1.2.3", revision: @base)
+
+    output, status = run_bottle_commit
+
+    assert status.success?, output
+    assert_equal 1, remote_commits_since(@base)
+    assert_equal SUBJECT, remote_subject
+    assert_includes remote_file(ZLIB), "# bottle 1.2.3"
+    assert_includes brew_calls, "bottle --merge --write --no-commit bottles/zlib.bottle.json"
+  end
+
+  def test_retries_after_rejected_push_without_keeping_previous_commit
+    install_pre_receive_hook(reject_times: 1)
+    write_json("zlib.bottle.json", name: "rv-portable-zlib", version: "1.2.3", revision: @base)
+
+    output, status = run_bottle_commit
+
+    assert status.success?, output
+    assert_equal 1, remote_commits_since(@base)
+    assert_equal SUBJECT, remote_subject
+    assert_equal 2, brew_calls.size
+    bottle_lines = remote_file(ZLIB).lines.map(&:strip).grep("# bottle 1.2.3")
+    assert_equal 1, bottle_lines.size
+  end
+
+  def test_works_from_detached_head
+    git("checkout", "--quiet", "--detach", "HEAD", chdir: @repo)
+    assert_equal "HEAD", git("rev-parse", "--abbrev-ref", "HEAD", chdir: @repo)
+    write_json("zlib.bottle.json", name: "rv-portable-zlib", version: "1.2.3", revision: @base)
+
+    output, status = run_bottle_commit
+
+    assert status.success?, output
+    assert_equal "main", git("symbolic-ref", "--short", "HEAD", chdir: @repo)
+    assert_equal remote_sha("main"), git("rev-parse", "main", chdir: @repo)
+    assert_equal SUBJECT, remote_subject
+    assert_includes remote_file(ZLIB), "# bottle 1.2.3"
+  end
+
+  def test_fails_after_three_rejected_pushes
+    count_file = install_pre_receive_hook
+    write_json("zlib.bottle.json", name: "rv-portable-zlib", version: "1.2.3", revision: @base)
+
+    output, status = run_bottle_commit
+
+    refute status.success?, output
+    assert_equal 3, brew_calls.size
+    assert_equal 3, File.read(count_file).to_i
+    assert_equal 0, remote_commits_since(@base)
+    assert_equal "base", remote_subject
+  end
+
+  def test_drops_stale_formula_json_and_commits_remaining
+    write_json("zlib.bottle.json", name: "rv-portable-zlib", version: "1.2.3", revision: @base)
+    write_json("openssl.bottle.json", name: "rv-portable-openssl@3.5", version: "3.5.10", revision: @base)
+    edited = edit_and_push(OPENSSL, "bump openssl")
+
+    output, status = run_bottle_commit
+
+    assert status.success?, output
+    assert_equal 1, remote_commits_since(edited)
+    assert_equal SUBJECT, remote_subject
+    assert_includes remote_file(ZLIB), "# bottle 1.2.3"
+    refute_includes remote_file(OPENSSL), "# bottle"
+    assert_equal ["bottle --merge --write --no-commit bottles/zlib.bottle.json"], brew_calls
+    assert_includes output, "openssl.bottle.json"
+  end
+
+  def test_drops_json_when_mixin_changed
+    write_json("zlib.bottle.json", name: "rv-portable-zlib", version: "1.2.3", revision: @base)
+    edited = edit_and_push(MIXIN, "change mixin")
+
+    output, status = run_bottle_commit
+
+    assert status.success?, output
+    assert_empty brew_calls
+    assert_equal 0, remote_commits_since(edited)
+    assert_equal "change mixin", remote_subject
+    refute_includes remote_file(ZLIB), "# bottle"
+    assert_includes output, "zlib.bottle.json"
+  end
+
+  def test_keeps_json_valid_after_bottle_block_commit
+    File.write(File.join(@repo, ZLIB), <<~RUBY)
+      class RvPortableZlib < RvPortableFormula
+        bottle do
+          root_url "https://ghcr.io/v2/spinel-coop/rv-ruby"
+          sha256 arm64_sonoma: "old"
+        end
+      end
+    RUBY
+    git("add", ZLIB, chdir: @repo)
+    git("commit", "--quiet", "-m", SUBJECT, chdir: @repo)
+    git("push", "--quiet", "origin", "main", chdir: @repo)
+    write_json("zlib.bottle.json", name: "rv-portable-zlib", version: "1.2.3", revision: @base)
+
+    output, status, landed = run_bottle_commit(output: "bottles/landed.json")
+
+    assert status.success?, output
+    assert_equal ["rv-portable-zlib"], JSON.parse(File.read(File.join(@repo, "bottles/landed.json")))
+    assert_includes remote_file(ZLIB), "# bottle 1.2.3"
+    refute_includes output, "dropping zlib.bottle.json"
+  end
+
+  def test_drops_json_when_source_edit_is_followed_by_bottle_commit
+    edit_and_push(ZLIB, "source edit")
+    File.open(File.join(@repo, ZLIB), "a") do |file|
+      file.puts "bottle do"
+      file.puts "  # bottle 1.2.3"
+      file.puts "end"
+    end
+    git("add", ZLIB, chdir: @repo)
+    git("commit", "--quiet", "-m", SUBJECT, chdir: @repo)
+    git("push", "--quiet", "origin", "main", chdir: @repo)
+    write_json("zlib.bottle.json", name: "rv-portable-zlib", version: "1.2.3", revision: @base)
+
+    output, status, landed = run_bottle_commit(output: "bottles/landed.json")
+
+    assert status.success?, output
+    assert_equal [], landed
+    assert_includes output, "dropping zlib.bottle.json"
+    assert_empty brew_calls
+  end
+
+  def test_still_drops_json_when_source_changed_with_bottle_block
+    File.write(File.join(@repo, ZLIB), <<~RUBY)
+      class RvPortableZlib < RvPortableFormula
+        bottle do
+          root_url "https://ghcr.io/v2/spinel-coop/rv-ruby"
+          sha256 arm64_sonoma: "old"
+        end
+        # source edit
+      end
+    RUBY
+    git("add", ZLIB, chdir: @repo)
+    git("commit", "--quiet", "-m", "source edit", chdir: @repo)
+    git("push", "--quiet", "origin", "main", chdir: @repo)
+    write_json("zlib.bottle.json", name: "rv-portable-zlib", version: "1.2.3", revision: @base)
+
+    output, status, landed = run_bottle_commit(output: "bottles/landed.json")
+
+    assert status.success?, output
+    assert_equal [], JSON.parse(File.read(File.join(@repo, "bottles/landed.json")))
+    assert_includes output, "dropping zlib.bottle.json"
+    assert_includes output, "stale"
+    assert_empty brew_calls
+  end
+
+  def test_writes_valid_landed_names_when_no_changes_to_stage
+    write_json("zlib.bottle.json", name: "rv-portable-zlib", version: "1.2.3", revision: @base)
+
+    _output, status, _landed = run_bottle_commit(output: "bottles/landed.json")
+    assert status.success?
+
+    output, status, landed = run_bottle_commit(output: "bottles/landed.json")
+    assert status.success?, output
+    assert_equal ["rv-portable-zlib"], JSON.parse(File.read(File.join(@repo, "bottles/landed.json")))
+    assert_includes output, "no formula changes to commit"
+    assert_equal 1, remote_commits_since(@base)
+  end
+
+  def test_all_stale_writes_empty_output
+    write_json("zlib.bottle.json", name: "rv-portable-zlib", version: "1.2.3", revision: @base)
+    File.open(File.join(@repo, ZLIB), "a") { |file| file.puts "# edited" }
+    git("add", ZLIB, chdir: @repo)
+    git("commit", "--quiet", "-m", "edit zlib", chdir: @repo)
+    git("push", "--quiet", "origin", "main", chdir: @repo)
+
+    _output, status, _landed = run_bottle_commit(output: "bottles/landed.json")
+
+    assert status.success?
+    assert_equal [], JSON.parse(File.read(File.join(@repo, "bottles/landed.json")))
+  end
+
+  def test_failed_push_does_not_write_landed_output
+    install_pre_receive_hook
+    write_json("zlib.bottle.json", name: "rv-portable-zlib", version: "1.2.3", revision: @base)
+    output_path = "bottles/landed.json"
+
+    output, status, _landed = run_bottle_commit(output: output_path)
+
+    refute status.success?, output
+    refute File.exist?(File.join(@repo, output_path)), "failed push must not write landed.json"
+  end
+
+  def test_exits_zero_when_all_json_are_stale
+    write_json("zlib.bottle.json", name: "rv-portable-zlib", version: "1.2.3", revision: @base)
+    write_json("openssl.bottle.json", name: "rv-portable-openssl@3.5", version: "3.5.10", revision: @base)
+    File.open(File.join(@repo, ZLIB), "a") { |file| file.puts "# edited" }
+    File.open(File.join(@repo, OPENSSL), "a") { |file| file.puts "# edited" }
+    git("add", ZLIB, OPENSSL, chdir: @repo)
+    git("commit", "--quiet", "-m", "edit formulae", chdir: @repo)
+    git("push", "--quiet", "origin", "main", chdir: @repo)
+    edited = git("rev-parse", "HEAD", chdir: @repo)
+
+    output, status = run_bottle_commit
+
+    assert status.success?, output
+    assert_empty brew_calls
+    assert_equal 0, remote_commits_since(edited)
+    assert_equal edited, remote_sha
+    assert_equal edited, git("rev-parse", "main", chdir: @repo)
+    assert_includes output, "stale"
+  end
+
+  def test_fails_when_directory_has_no_json
+    FileUtils.mkdir_p(File.join(@repo, "bottles"))
+
+    output, status = run_bottle_commit
+
+    refute status.success?, output
+    assert_match(/no .*\.bottle\.json/i, output)
+  end
+
+  def test_fails_when_directory_is_missing
+    output, status = run_bottle_commit("missing")
+
+    refute status.success?, output
+    assert_match(/missing.*not a directory/, output)
+  end
+
+  private
+
+  def git(*args, chdir:)
+    out, err, status = Open3.capture3("git", *args, chdir: chdir)
+    raise "git #{args.join(' ')} failed: #{err}" unless status.success?
+
+    out.strip
+  end
+
+  def write_stub_brew
+    path = File.join(@stub_bin, "brew")
+    File.write(path, <<~'RUBY')
+      #!/usr/bin/env ruby
+      # frozen_string_literal: true
+
+      require "json"
+
+      log = ENV["BREW_LOG"]
+      File.open(log, "a") { |file| file.puts(ARGV.join(" ")) } if log
+
+      exit 1 unless ARGV[0, 4] == ["bottle", "--merge", "--write", "--no-commit"]
+
+      ARGV[4..].each do |json_path|
+        data = JSON.parse(File.read(json_path))
+        data.each_value do |entry|
+          formula = entry.is_a?(Hash) ? entry["formula"] : nil
+          next unless formula.is_a?(Hash)
+
+          name = formula["name"]
+          version = formula["pkg_version"]
+          file = "Formula/#{name}.rb"
+          next unless File.exist?(file)
+
+          marker = "# bottle #{version}"
+          next if File.read(file).include?(marker)
+
+          File.open(file, "a") do |f|
+            f.puts "bottle do"
+            f.puts "  #{marker}"
+            f.puts "end"
+          end
+        end
+      end
+    RUBY
+    FileUtils.chmod(0o755, path)
+  end
+
+  def write_json(file_name, name:, version:, revision:)
+    directory = File.join(@repo, "bottles")
+    FileUtils.mkdir_p(directory)
+    data = {
+      name => {
+        "formula" => {
+          "name"             => name,
+          "pkg_version"      => version,
+          "tap_git_revision" => revision,
+        },
+      },
+    }
+    File.write(File.join(directory, file_name), JSON.pretty_generate(data))
+  end
+
+  def run_bottle_commit(directory = "bottles", output: nil)
+    env = {
+      "PATH"     => "#{@stub_bin}:#{ENV.fetch("PATH")}",
+      "BREW_LOG" => @brew_log,
+    }
+    command = [BIN, directory]
+    command << output if output
+    out, err, status = Open3.capture3(env, *command, chdir: @repo)
+    landed = nil
+    if output && File.exist?(File.join(@repo, output))
+      landed = JSON.parse(File.read(File.join(@repo, output)))
+    end
+    [out + err, status, landed]
+  end
+
+  def install_pre_receive_hook(reject_times: nil)
+    count_file = File.join(@tmp, "hook-count")
+    hook = File.join(@origin, "hooks", "pre-receive")
+    reject = reject_times ? "[ \"$count\" -le #{reject_times} ]" : "true"
+    File.write(hook, <<~SH)
+      #!/bin/sh
+      count=0
+      if [ -f '#{count_file}' ]; then
+        count=$(cat '#{count_file}')
+      fi
+      count=$((count + 1))
+      printf '%s' "$count" > '#{count_file}'
+      if #{reject}; then
+        echo "rejected by test hook" >&2
+        exit 1
+      fi
+      exit 0
+    SH
+    FileUtils.chmod(0o755, hook)
+    count_file
+  end
+
+  def brew_calls
+    File.exist?(@brew_log) ? File.readlines(@brew_log, chomp: true) : []
+  end
+
+  def edit_and_push(path, message)
+    File.open(File.join(@repo, path), "a") { |file| file.puts "# edited" }
+    git("add", path, chdir: @repo)
+    git("commit", "--quiet", "-m", message, chdir: @repo)
+    git("push", "--quiet", "origin", "main", chdir: @repo)
+    git("rev-parse", "HEAD", chdir: @repo)
+  end
+
+  def remote_sha(ref = "main")
+    git("rev-parse", ref, chdir: @origin)
+  end
+
+  def remote_subject
+    git("log", "-1", "--format=%s", "main", chdir: @origin)
+  end
+
+  def remote_file(path)
+    git("show", "main:#{path}", chdir: @origin)
+  end
+
+  def remote_commits_since(sha)
+    git("rev-list", "--count", "#{sha}..main", chdir: @origin).to_i
+  end
+end

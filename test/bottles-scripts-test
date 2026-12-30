@@ -1,0 +1,182 @@
+#!/usr/bin/env ruby
+# frozen_string_literal: true
+
+require "minitest/autorun"
+require "fileutils"
+require "open3"
+require "tmpdir"
+require_relative "workflow_test_helper"
+
+class BottlesScriptsTest < Minitest::Test
+  include WorkflowTestHelper
+
+  SET_BOTTLE_BASE = File.expand_path("../bin/set-bottle-base", __dir__).freeze
+  VERIFY_BOTTLES = File.expand_path("../bin/verify-bottles", __dir__).freeze
+  DISPATCH_RELEASE = File.expand_path("../bin/dispatch-release", __dir__).freeze
+
+  def setup
+    @tmp = Dir.mktmpdir
+    @repo = File.join(@tmp, "repo")
+    @stub_bin = File.join(@tmp, "bin")
+    FileUtils.mkdir_p([@repo, @stub_bin])
+
+    git("init", "--quiet", "-b", "main")
+    git("config", "user.name", "Bottles Scripts Test")
+    git("config", "user.email", "scripts@example.com")
+    write_fixture("file.txt", "one\n")
+    git("add", "file.txt")
+    git("commit", "--quiet", "-m", "first")
+    @first = git("rev-parse", "HEAD")
+    write_fixture("file.txt", "two\n")
+    git("add", "file.txt")
+    git("commit", "--quiet", "-m", "second")
+    @second = git("rev-parse", "HEAD")
+  end
+
+  def teardown
+    FileUtils.rm_rf(@tmp)
+  end
+
+  def test_set_bottle_base_uses_before_on_push
+    output, status = run_script(SET_BOTTLE_BASE, @second, @first, "push")
+
+    assert status.success?, output
+    assert_equal @first, git("rev-parse", "refs/remotes/origin/bottle-base")
+    assert_equal "refs/remotes/origin/bottle-base", git("symbolic-ref", "refs/remotes/origin/HEAD")
+  end
+
+  def test_set_bottle_base_uses_revision_without_valid_before
+    [
+      [@second, @first, "workflow_dispatch"],
+      [@second, "0" * 40, "push"],
+      [@second, "f" * 40, "push"],
+      [@second, "", "push"],
+    ].each do |revision, before, event|
+      output, status = run_script(SET_BOTTLE_BASE, revision, before, event)
+
+      assert status.success?, output
+      assert_equal revision, git("rev-parse", "refs/remotes/origin/bottle-base")
+    end
+  end
+
+  def test_verify_bottles_checks_anonymous_pull_tokens
+    log = File.join(@tmp, "curl.log")
+    stub_bin = write_stub_curl
+    output, status = run_verify(
+      stub_bin: stub_bin,
+      curl_log: log,
+      response: '{"token":"ok"}',
+      formulae: '["rv-portable-openssl@3.5","rv-portable-zlib"]'
+    )
+
+    assert status.success?, output
+    urls = File.readlines(log, chomp: true)
+    assert_equal 2, urls.size
+    assert_includes urls.join("\n"),
+                    "https://ghcr.io/token?service=ghcr.io&scope=repository:spinel-coop/rv-ruby/rv-portable-openssl/3.5:pull"
+    assert_includes urls.join("\n"),
+                    "https://ghcr.io/token?service=ghcr.io&scope=repository:spinel-coop/rv-ruby/rv-portable-zlib:pull"
+  end
+
+  def test_verify_bottles_fails_when_token_is_denied
+    log = File.join(@tmp, "curl.log")
+    stub_bin = write_stub_curl
+    output, status = run_verify(stub_bin: stub_bin, curl_log: log, response: "{}",
+                                formulae: '["rv-portable-openssl@3.5"]')
+
+    refute status.success?, "verify passed when the anonymous token was denied"
+    assert_includes output, "rv-ruby/rv-portable-openssl/3.5"
+    assert_includes output, "Public"
+    assert_includes output,
+                    "https://github.com/orgs/spinel-coop/packages/container/package/rv-ruby%2Frv-portable-openssl%2F3.5/settings"
+  end
+
+  def test_verify_bottles_fails_when_curl_fails
+    log = File.join(@tmp, "curl.log")
+    stub_bin = write_stub_curl
+    output, status = run_verify(stub_bin: stub_bin, curl_log: log, response: "",
+                                formulae: '["rv-portable-zlib"]', exit_code: 1)
+
+    refute status.success?
+    assert_includes output, "Anonymous pull token request failed"
+  end
+
+  def test_dispatch_release_skips_empty_list
+    stub_bin = write_stub_gh
+    log = File.join(@tmp, "gh.log")
+    output, status = run_dispatch("[]", stub_bin: stub_bin, log: log)
+
+    assert status.success?, output
+    refute File.exist?(log)
+  end
+
+  def test_dispatch_release_sends_exact_formula_list
+    stub_bin = write_stub_gh
+    log = File.join(@tmp, "gh.log")
+    rubies = '["rv-ruby@3.4.1","rv-ruby@4.1.0"]'
+    output, status = run_dispatch(rubies, stub_bin: stub_bin, log: log)
+
+    assert status.success?, output
+    assert_equal [
+      "workflow", "run", "release.yml",
+      "--repo", "spinel-coop/rv-ruby", "--ref", "main",
+      "-f", "formulas=#{rubies}",
+    ], File.readlines(log, chomp: true)
+  end
+
+  private
+
+  def run_script(script, *args)
+    out, err, status = Open3.capture3(script, *args, chdir: @repo)
+    [out + err, status]
+  end
+
+  def write_stub_curl
+    path = File.join(@stub_bin, "curl")
+    File.write(path, <<~'SH')
+      #!/bin/bash
+      for arg in "$@"; do
+        case "$arg" in
+          http*) printf '%s\n' "$arg" >> "$CURL_LOG" ;;
+        esac
+      done
+      printf '%s' "$CURL_RESPONSE"
+      exit "${CURL_EXIT:-0}"
+    SH
+    FileUtils.chmod(0o755, path)
+    @stub_bin
+  end
+
+  def run_verify(stub_bin:, curl_log:, response:, formulae:, exit_code: 0)
+    env = {
+      "PATH"          => "#{stub_bin}:#{ENV.fetch("PATH")}",
+      "CURL_LOG"      => curl_log,
+      "CURL_RESPONSE" => response,
+      "CURL_EXIT"     => exit_code.to_s,
+      "FORMULAE"      => formulae,
+    }
+    out, err, status = Open3.capture3(env, VERIFY_BOTTLES, chdir: @repo)
+    [out + err, status]
+  end
+
+  def write_stub_gh
+    path = File.join(@stub_bin, "gh")
+    File.write(path, <<~'SH')
+      #!/bin/bash
+      printf '%s\n' "$@" >> "$GH_LOG"
+    SH
+    FileUtils.chmod(0o755, path)
+    @stub_bin
+  end
+
+  def run_dispatch(rubies, stub_bin:, log:)
+    env = {
+      "PATH"              => "#{stub_bin}:#{ENV.fetch("PATH")}",
+      "GH_LOG"            => log,
+      "GH_TOKEN"          => "test-token",
+      "GITHUB_REPOSITORY" => "spinel-coop/rv-ruby",
+    }
+    out, err, status = Open3.capture3(env, DISPATCH_RELEASE, rubies, chdir: @repo)
+    [out + err, status]
+  end
+end

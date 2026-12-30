@@ -1,0 +1,168 @@
+#!/usr/bin/env ruby
+# frozen_string_literal: true
+
+require "minitest/autorun"
+require "fileutils"
+require "json"
+require "open3"
+require "tmpdir"
+
+class DependentRubiesTest < Minitest::Test
+  BIN = File.expand_path("../bin/dependent-rubies", __dir__).freeze
+  RUBY_3_2 = "rv-ruby@3.2.1"
+  RUBY_3_4 = "rv-ruby@3.4.5"
+  DEV = "rv-ruby-dev"
+  FORMULAE = ["Formula/#{RUBY_3_2}.rb", "Formula/#{RUBY_3_4}.rb", "Formula/#{DEV}.rb"].freeze
+
+  def setup
+    @tmp = Dir.mktmpdir
+    @repo = File.join(@tmp, "repo")
+    @stub_bin = File.join(@tmp, "bin")
+    @brew_log = File.join(@tmp, "brew.log")
+
+    FileUtils.mkdir_p([File.join(@repo, "Formula"), @stub_bin])
+    FORMULAE.each { |path| File.write(File.join(@repo, path), "class Stub < RvPortableFormula\nend\n") }
+    write_stub_brew
+  end
+
+  def teardown
+    FileUtils.rm_rf(@tmp)
+  end
+
+  def test_selects_direct_dependency
+    output, status = run_dependent_rubies(
+      landed: ["rv-portable-openssl@3.5"],
+      stub_deps: { RUBY_3_4 => ["rv-portable-openssl@3.5"] }
+    )
+
+    assert status.success?, output
+    assert_equal [RUBY_3_4], JSON.parse(output)
+    assert_equal 3, brew_calls.size
+    brew_calls.each do |call|
+      assert_includes call, "--include-build --for-each"
+      assert_includes call, RUBY_3_2
+      assert_includes call, RUBY_3_4
+    end
+  end
+
+  def test_selects_transitive_dependency
+    output, status = run_dependent_rubies(
+      landed: ["rv-portable-ncurses"],
+      stub_deps: { RUBY_3_2 => ["rv-portable-libedit", "rv-portable-ncurses"] }
+    )
+
+    assert status.success?, output
+    assert_equal [RUBY_3_2], JSON.parse(output)
+  end
+
+  def test_unions_platform_dependencies
+    output, status = run_dependent_rubies(
+      landed: ["rv-portable-libffi"],
+      stub_deps: {
+        "linux/x86_64:#{RUBY_3_4}" => [],
+        "linux/arm64:#{RUBY_3_4}"   => ["rv-portable-libffi"],
+        "macos/arm64:#{RUBY_3_4}"   => [],
+      }
+    )
+
+    assert status.success?, output
+    assert_equal [RUBY_3_4], JSON.parse(output)
+    calls = brew_calls.join("\n")
+    assert_includes calls, "--os=linux --arch=x86_64"
+    assert_includes calls, "--os=linux --arch=arm64"
+    assert_includes calls, "--os=macos --arch=arm64"
+  end
+
+  def test_unions_multiple_landed_and_excludes_dev
+    output, status = run_dependent_rubies(
+      landed: ["rv-portable-openssl@3.5", "rv-portable-zlib"],
+      stub_deps: {
+        RUBY_3_2 => ["rv-portable-zlib"],
+        RUBY_3_4 => ["rv-portable-openssl@3.5"],
+        DEV      => ["rv-portable-openssl@3.5", "rv-portable-zlib"],
+      }
+    )
+
+    assert status.success?, output
+    assert_equal [RUBY_3_2, RUBY_3_4], JSON.parse(output)
+    refute_includes output, DEV
+  end
+
+  def test_empty_landed_returns_empty_without_brew
+    output, status = run_dependent_rubies(landed: [])
+
+    assert status.success?, output
+    assert_equal [], JSON.parse(output)
+    refute File.exist?(@brew_log)
+  end
+
+  def test_no_dependent_returns_empty
+    output, status = run_dependent_rubies(landed: ["rv-portable-nothing"])
+
+    assert status.success?, output
+    assert_equal [], JSON.parse(output)
+  end
+
+  def test_brew_failure_exits_nonzero
+    output, status = run_dependent_rubies(
+      landed: ["rv-portable-openssl@3.5"],
+      stub_deps: { RUBY_3_4 => ["rv-portable-openssl@3.5"] },
+      stub_brew_exit: "1"
+    )
+
+    refute status.success?, output
+  end
+
+  def test_invalid_landed_json_exits_nonzero
+    ["not json", "{}", "[1]"].each do |raw|
+      output, status = run_dependent_rubies(landed_raw: raw)
+
+      refute status.success?, "landed #{raw.inspect} should fail: #{output}"
+    end
+  end
+
+  private
+
+  def write_stub_brew
+    path = File.join(@stub_bin, "brew")
+    File.write(path, <<~'RUBY')
+      #!/usr/bin/env ruby
+      # frozen_string_literal: true
+
+      require "json"
+
+      log = ENV["BREW_LOG"]
+      File.open(log, "a") { |file| file.puts(ARGV.join(" ")) } if log
+
+      os = ARGV.grep(/\A--os=/).first.to_s.delete_prefix("--os=")
+      arch = ARGV.grep(/\A--arch=/).first.to_s.delete_prefix("--arch=")
+      stub_deps = ENV["STUB_DEPS"] ? JSON.parse(ENV["STUB_DEPS"]) : {}
+
+      ARGV.each do |name|
+        next unless name.include?("rv-ruby@")
+
+        deps = stub_deps["#{os}/#{arch}:#{name}"] || stub_deps[name] || []
+        puts "spinel-coop/rv-ruby/#{name}: #{deps.join(" ")}"
+      end
+
+      exit ENV.fetch("STUB_BREW_EXIT", "0").to_i
+    RUBY
+    FileUtils.chmod(0o755, path)
+  end
+
+  def run_dependent_rubies(landed: [], stub_deps: {}, stub_brew_exit: "0", landed_raw: nil)
+    File.write(File.join(@repo, "landed.json"), landed_raw || JSON.generate(landed))
+    env = {
+      "PATH"           => "#{@stub_bin}:#{ENV.fetch("PATH")}",
+      "BREW_LOG"       => @brew_log,
+      "STUB_DEPS"      => JSON.generate(stub_deps),
+      "STUB_BREW_EXIT" => stub_brew_exit,
+    }
+    out, err, status = Open3.capture3(env, BIN, "landed.json", chdir: @repo)
+    [out + err, status]
+  end
+
+  def brew_calls
+    File.exist?(@brew_log) ? File.readlines(@brew_log, chomp: true) : []
+  end
+end

@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+if [[ $# -ne 1 ]]; then
+  echo "usage: dispatch-release FORMULAS_JSON" >&2
+  exit 1
+fi
+
+rubies=$1
+if [[ "$rubies" == "[]" ]]; then
+  exit 0
+fi
+
+: "${GITHUB_REPOSITORY:?GITHUB_REPOSITORY is required}"
+gh workflow run release.yml --repo "$GITHUB_REPOSITORY" --ref main -f "formulas=$rubies"
