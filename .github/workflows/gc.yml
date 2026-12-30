@@ -34,9 +34,6 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: ruby/setup-ruby@d04e0ade5751d863a3a446549819cebffb0a6973 # v1.349.0
-        with:
-          ruby-version: "3.4"
 
       # The weekly run only lists what could go, for someone to read before deleting it by dispatch.
       - name: Collect old builds
