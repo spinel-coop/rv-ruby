@@ -25,6 +25,14 @@ class RvPortableOpenssl < RvPortableFormula
     end
   end
 
+  bottle do
+    root_url "https://ghcr.io/v2/spinel-coop/rv-ruby"
+    rebuild 1
+    sha256 arm64_sequoia: "e590788ea44be6750e02bf18fbbff8f0fd7a2e5f1728885006d69f7bb8e00e9d"
+    sha256 arm64_linux:   "565f107ea77e812fe43966e43b8533cb7d902741d5e7647ee5ed59aa028edc71"
+    sha256 x86_64_linux:  "58d8e34cf7ccc11fe34976ef478e796a9e64b4f31d89cd33945686e2ee99e10f"
+  end
+
   resource "cacert" do
     # https://curl.se/docs/caextract.html
     url "https://curl.se/ca/cacert-2026-12-03.pem"

@@ -11,6 +11,14 @@ class RvPortableZlib < RvPortableFormula
     formula "zlib"
   end
 
+  bottle do
+    root_url "https://ghcr.io/v2/spinel-coop/rv-ruby"
+    rebuild 1
+    sha256 cellar: :any_skip_relocation, arm64_sequoia: "86c78ccbccb159bdc63f152e3851ae09eb1566ded83067cbbeb9a4f8a8947055"
+    sha256 cellar: :any_skip_relocation, arm64_linux:   "858ba4b0c63f962560029cbd9c1815b1ab3542667349c4c2c9ecc2e7ebef9588"
+    sha256 cellar: :any_skip_relocation, x86_64_linux:  "7528eab8c6764778e5bf9897112936fc8d7938dedcf9f836b1d0cd56f4568943"
+  end
+
   def install
     system "./configure", "--static", "--prefix=#{prefix}"
     system "make", "install"

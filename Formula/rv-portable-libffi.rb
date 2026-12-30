@@ -11,6 +11,14 @@ class RvPortableLibffi < RvPortableFormula
     formula "libffi"
   end
 
+  bottle do
+    root_url "https://ghcr.io/v2/spinel-coop/rv-ruby"
+    rebuild 1
+    sha256 cellar: :any_skip_relocation, arm64_sequoia: "e3b0a197e66ad0875b3afa667f12e9552e7a6d4443e5372616ea149992627a1f"
+    sha256 cellar: :any_skip_relocation, arm64_linux:   "5549daee2850f9cdae9b5ecd5d2913deb67bbb35cf8a3d5efe711e4cde1c0c12"
+    sha256 cellar: :any_skip_relocation, x86_64_linux:  "f102d334847f06218d2b5397760d366f9398e13c73662a36f8ff230a140ec497"
+  end
+
   def install
     system "./configure", *portable_configure_args,
                           *std_configure_args,

@@ -11,6 +11,14 @@ class RvPortableLibyaml < RvPortableFormula
     formula "libyaml"
   end
 
+  bottle do
+    root_url "https://ghcr.io/v2/spinel-coop/rv-ruby"
+    rebuild 1
+    sha256 cellar: :any_skip_relocation, arm64_sequoia: "c1688b64720b6911f30ed7720385c1bac1c66970c761d9506e9347d98beaf537"
+    sha256 cellar: :any_skip_relocation, arm64_linux:   "26ec41e693d9b82f5044972835349ca9ab4aecf45198a5249226af83b6ab8b54"
+    sha256 cellar: :any_skip_relocation, x86_64_linux:  "bf54ca3313cf85fb33b61ad6d4d0908ecd7be17ac32e6857985df3f7527fe287"
+  end
+
   def install
     system "./configure", *portable_configure_args,
                           "--disable-dependency-tracking",
