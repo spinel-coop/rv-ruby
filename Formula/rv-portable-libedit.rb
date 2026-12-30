@@ -30,8 +30,9 @@ class RvPortableLibedit < RvPortableFormula
         return (el == NULL);
       }
     EOS
+    glibc = (OS.linux? && Hardware::CPU.intel?) ? ["-L#{Formula["glibc@2.13"].opt_lib}"] : []
     ncurses = OS.linux? ? ["-L#{Formula["rv-portable-ncurses"].opt_lib}", "-lncurses"] : ["-lncurses"]
-    system ENV.cc, "test.c", "-o", "test", "-L#{lib}", "-ledit", "-I#{include}", *ncurses
+    system ENV.cc, "test.c", "-o", "test", *glibc, "-L#{lib}", "-ledit", "-I#{include}", *ncurses
     system "./test"
   end
 end
