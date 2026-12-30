@@ -6,9 +6,9 @@ require "open3"
 
 # The (os, arch) platforms portable bottles are built for
 PLATFORMS = [
-  ["linux", "x86_64"],
-  ["linux", "arm64"],
-  ["macos", "arm64"],
+  ["linux", "intel"],
+  ["linux", "arm"],
+  ["macos", "arm"],
 ].freeze
 
 def fail!(message)

@@ -59,18 +59,18 @@ class DependentRubiesTest < Minitest::Test
     output, status = run_dependent_rubies(
       landed: ["rv-portable-libffi"],
       stub_deps: {
-        "linux/x86_64:#{RUBY_3_4}" => [],
-        "linux/arm64:#{RUBY_3_4}"   => ["rv-portable-libffi"],
-        "macos/arm64:#{RUBY_3_4}"   => [],
+        "linux/intel:#{RUBY_3_4}" => [],
+        "linux/arm:#{RUBY_3_4}"   => ["rv-portable-libffi"],
+        "macos/arm:#{RUBY_3_4}"   => [],
       }
     )
 
     assert status.success?, output
     assert_equal [RUBY_3_4], JSON.parse(output)
     calls = brew_calls.join("\n")
-    assert_includes calls, "--os=linux --arch=x86_64"
-    assert_includes calls, "--os=linux --arch=arm64"
-    assert_includes calls, "--os=macos --arch=arm64"
+    assert_includes calls, "--os=linux --arch=intel"
+    assert_includes calls, "--os=linux --arch=arm"
+    assert_includes calls, "--os=macos --arch=arm"
   end
 
   def test_unions_multiple_landed_and_excludes_dev
