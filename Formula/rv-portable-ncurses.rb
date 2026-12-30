@@ -61,6 +61,7 @@ class RvPortableNcurses < RvPortableFormula
 
     (testpath/"test.c").write <<~EOS
       #include <ncursesw/curses.h>
+      #include <term.h>
       int main()
       {
         tgetnum("");
