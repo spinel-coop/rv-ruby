@@ -1,0 +1,140 @@
+#!/usr/bin/env ruby
+# frozen_string_literal: true
+
+require "minitest/autorun"
+require "fileutils"
+require "json"
+require "open3"
+require "tmpdir"
+require_relative "workflow_test_helper"
+
+class BottlesPlanTest < Minitest::Test
+  include WorkflowTestHelper
+
+  PLAN = File.expand_path("../bin/bottles-plan", __dir__).freeze
+  BOTTLE_SUBJECT = "bottle the portable formulae [skip ci]"
+  ZLIB = "Formula/rv-portable-zlib.rb"
+  OPENSSL = "Formula/rv-portable-openssl@3.5.rb"
+  LIBEDIT = "Formula/rv-portable-libedit.rb"
+  MIXIN = "Abstract/rv-portable-formula.rb"
+  ALL_FORMULAE = %w[rv-portable-libedit rv-portable-openssl@3.5 rv-portable-zlib].freeze
+
+  def setup
+    @tmp = Dir.mktmpdir
+    @repo = File.join(@tmp, "repo")
+    FileUtils.mkdir_p([File.join(@repo, "Formula"), File.join(@repo, "Abstract")])
+
+    write_fixture(ZLIB, "class RvPortableZlib < RvPortableFormula\nend\n")
+    write_fixture(OPENSSL, "class RvPortableOpensslAT35 < RvPortableFormula\nend\n")
+    write_fixture(LIBEDIT, "class RvPortableLibedit < RvPortableFormula\nend\n")
+    write_fixture(MIXIN, "class RvPortableFormula\nend\n")
+
+    git("init", "--quiet", "-b", "main")
+    git("config", "user.name", "Bottles Plan Test")
+    git("config", "user.email", "bottles-plan@example.com")
+    git("add", "Formula", "Abstract")
+    git("commit", "--quiet", "-m", "base")
+    @base = git("rev-parse", "HEAD")
+  end
+
+  def teardown
+    FileUtils.rm_rf(@tmp)
+  end
+
+  def test_push_selects_unbottled_formulae
+    out, status, outputs = run_plan(event: "push")
+
+    assert status.success?, "bottles-plan failed: #{out}"
+    assert_equal ALL_FORMULAE.sort, selected(outputs).sort
+  end
+
+  def test_push_skips_formula_whose_latest_touching_commit_is_a_bottle_commit
+    commit_edits([ZLIB], BOTTLE_SUBJECT)
+
+    out, status, outputs = run_plan(event: "push")
+    assert status.success?, "bottles-plan failed: #{out}"
+    assert_equal %w[rv-portable-libedit rv-portable-openssl@3.5], selected(outputs).sort
+
+    commit_edits([OPENSSL, LIBEDIT], BOTTLE_SUBJECT)
+
+    out, status, outputs = run_plan(event: "push")
+    assert status.success?, "bottles-plan failed: #{out}"
+    assert_equal [], selected(outputs)
+  end
+
+  def test_mixin_edit_selects_every_portable_formula
+    commit_edits([MIXIN], "update the portable mixin")
+
+    out, status, outputs = run_plan(event: "push")
+
+    assert status.success?, "bottles-plan failed: #{out}"
+    assert_equal ALL_FORMULAE.sort, selected(outputs).sort
+  end
+
+  def test_earlier_unbottled_edit_still_selected_after_newer_edit
+    commit_edits([ZLIB, OPENSSL, LIBEDIT], BOTTLE_SUBJECT)
+    commit_edits([ZLIB], "edit zlib")
+    commit_edits([OPENSSL], "edit openssl")
+
+    out, status, outputs = run_plan(event: "push")
+
+    assert status.success?, "bottles-plan failed: #{out}"
+    assert_equal %w[rv-portable-openssl@3.5 rv-portable-zlib], selected(outputs).sort
+  end
+
+  def test_deleted_formula_is_not_selected
+    commit_edits([ZLIB, OPENSSL, LIBEDIT], BOTTLE_SUBJECT)
+    delete_path(ZLIB, "remove zlib")
+
+    out, status, outputs = run_plan(event: "push")
+    assert status.success?, "bottles-plan failed: #{out}"
+    assert_equal [], selected(outputs)
+
+    commit_edits([OPENSSL], "edit openssl")
+
+    out, status, outputs = run_plan(event: "push")
+    assert status.success?, "bottles-plan failed: #{out}"
+    assert_equal ["rv-portable-openssl@3.5"], selected(outputs)
+  end
+
+  def test_dispatch_selects_all_or_filtered_even_when_clean
+    commit_edits([ZLIB, OPENSSL, LIBEDIT], BOTTLE_SUBJECT)
+
+    out, status, outputs = run_plan(event: "workflow_dispatch", filter: "")
+    assert status.success?, "bottles-plan failed: #{out}"
+    assert_equal ALL_FORMULAE.sort, selected(outputs).sort
+
+    out, status, outputs = run_plan(event: "workflow_dispatch", filter: "openssl")
+    assert status.success?, "bottles-plan failed: #{out}"
+    assert_equal ["rv-portable-openssl@3.5"], selected(outputs)
+  end
+
+  def test_dispatch_fails_when_filter_matches_none
+    out, status, _outputs = run_plan(event: "workflow_dispatch", filter: "nothing-matches")
+
+    refute status.success?, "bottles-plan passed with an unmatched filter"
+    assert_includes out, "nothing-matches"
+  end
+
+  def test_revision_output_is_head_sha
+    out, status, outputs = run_plan(event: "push")
+
+    assert status.success?, "bottles-plan failed: #{out}"
+    assert_equal git("rev-parse", "HEAD"), outputs.fetch("revision")
+  end
+
+  private
+
+  def run_plan(event:, filter: "")
+    env = {
+      "GITHUB_EVENT_NAME" => event,
+      "FORMULA_FILTER"    => filter,
+    }
+    out, err, status = Open3.capture3(env, PLAN, chdir: @repo)
+    [out + err, status, outputs_from_text(out)]
+  end
+
+  def selected(outputs)
+    json_output(outputs, "formulae")
+  end
+end

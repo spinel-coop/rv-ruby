@@ -79,31 +79,15 @@ jobs:
       - name: Authenticate GitHub git access
         run: git config --global url."https://x-access-token:${{ github.token }}@github.com/".insteadOf "https://github.com/"
 
+      - name: Set up Homebrew
+        uses: $/.github/actions/setup-homebrew
+
       # Static gem extensions typically require the same Ruby version available already
       - uses: ruby/setup-ruby@d04e0ade5751d863a3a446549819cebffb0a6973 # v1.349.0
         id: setup-ruby
         if: ${{ env.SETUP_RUBY_VERSION != '' }}
         with:
           ruby-version: ${{ env.SETUP_RUBY_VERSION }}
-
-      - name: Install Homebrew
-        run: |
-          which brew || /bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"
-          if [[ -d "/home/linuxbrew/" ]]; then
-            echo "/home/linuxbrew/.linuxbrew/bin" >> $GITHUB_PATH
-            echo "/home/linuxbrew/.linuxbrew/sbin" >> $GITHUB_PATH
-            eval "$(/home/linuxbrew/.linuxbrew/bin/brew shellenv)"
-          fi
-
-      - name: Tap repo
-        run: bin/setup
-
-      - name: Configure Homebrew and Rustup cache dirs
-        run: |
-          cache_path="${NSC_CACHE_PATH:-/tmp}"
-          echo "HOMEBREW_CACHE=${cache_path}/homebrew" >> "$GITHUB_ENV"
-          echo "HOMEBREW_RUSTUP_HOME=${cache_path}/homebrew/rustup" >> "$GITHUB_ENV"
-          echo "RUSTUP_HOME=${cache_path}/homebrew/rustup" >> "$GITHUB_ENV"
 
       - name: Build rv Ruby
         env:

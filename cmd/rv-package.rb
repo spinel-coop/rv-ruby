@@ -45,7 +45,6 @@ module Homebrew
         end
       end
 
-      sig { override.void }
       def run
         ENV["HOMEBREW_DEVELOPER"] = "1"
         rustup_home = ENV.fetch("HOMEBREW_RUSTUP_HOME") { (HOMEBREW_TEMP/"rustup").to_s }
@@ -71,25 +70,20 @@ module Homebrew
           flags << "--HEAD" unless name.include?("@")
 
           begin
-            # Install build deps (but not static-linked deps) from bottles, to save compilation time
-            static_deps = /portable-/
             deps = Dependency.expand(Formula[name], cache_key: "rv-package-#{name}") do |_dependent, dep|
               next prune if dep.test? || dep.optional?
               next prune if dep.name == "rustup" && args.without_yjit?
 
-              next if static_deps.match?(dep.name)
-
               keep_but_prune_recursive_deps
             end.map(&:name)
 
-            deps, bottled_deps = deps.partition { |dep| static_deps.match?(dep) }
-            puts "Bottled deps: #{bottled_deps.inspect}"
-            puts "Compiled deps: #{deps.inspect}"
+            # Install the direct dependencies from bottles where available, to save compilation time.
+            safe_system HOMEBREW_BREW_FILE, "install", *verbose, *deps if deps.any?
+            # Read the install receipts while the dependencies are still installed.
+            poured, compiled = deps.partition { |dep| poured_from_bottle?(dep) }
+            puts "Poured deps: #{poured.inspect}"
+            puts "Compiled deps: #{compiled.inspect}"
 
-            quiet_system HOMEBREW_BREW_FILE, "install", *verbose, *bottled_deps if bottled_deps.any?
-
-            # Build bottles for all other dependencies.
-            safe_system HOMEBREW_BREW_FILE, "install", "--build-bottle", *verbose, *deps if deps.any?
             # Build the main bottle
             safe_system HOMEBREW_BREW_FILE, "install", "--build-bottle", *flags, *verbose, name
             # Uninstall the dependencies we linked in
@@ -118,6 +112,10 @@ module Homebrew
             ofail e
           end
         end
+      end
+
+      def poured_from_bottle?(dep)
+        Formula[dep].any_installed_keg&.tab&.poured_from_bottle == true
       end
 
       def rename_bottles(name, disable_yjit, sanitizers)

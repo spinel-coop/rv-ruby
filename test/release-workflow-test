@@ -1,0 +1,81 @@
+#!/usr/bin/env ruby
+# frozen_string_literal: true
+
+require "minitest/autorun"
+require "yaml"
+require_relative "workflow_test_helper"
+
+class ReleaseWorkflowTest < Minitest::Test
+  include WorkflowTestHelper
+
+  ROOT = File.expand_path("..", __dir__)
+  WORKFLOW = File.join(ROOT, ".github/workflows/release.yml")
+  BUILD_WORKFLOW = File.join(ROOT, ".github/workflows/build.yml")
+
+  def test_shape_has_only_ruby_trigger_paths_and_no_bottle_stage
+    doc = workflow
+    on = doc["on"] || doc[true]
+
+    push = on.fetch("push")
+    assert_equal ["Formula/rv-ruby@*.rb", "Abstract/rv-ruby*.rb"], push.fetch("paths")
+
+    jobs = doc.fetch("jobs")
+    jobs.each_key { |name| refute_match(/bottle/i, name.to_s, "release workflow has a bottle job: #{name}") }
+
+    mapping_keys(doc).each do |key|
+      refute_match(/bottle/i, key, "release workflow has a bottle-related name: #{key}")
+    end
+
+    build_homebrew = jobs.fetch("build-homebrew")
+    with = build_homebrew.fetch("with")
+    refute with.keys.any? { |key| key.to_s.downcase.include?("bottle") },
+           "build-homebrew passes a bottle-related input: #{with.keys.inspect}"
+
+    build_text = File.read(BUILD_WORKFLOW)
+    refute_includes build_text, "bottles"
+    build = YAML.load_file(BUILD_WORKFLOW)
+    steps = build.fetch("jobs").values.flat_map { |job| job.fetch("steps", []) }
+    refute steps.any? { |step| step["uses"].to_s.start_with?("actions/download-artifact@") },
+           "build.yml downloads an artifact"
+    setup_homebrew = steps.find { |step| step["uses"].to_s.end_with?(".github/actions/setup-homebrew") }
+    refute_nil setup_homebrew
+  end
+
+  def test_shape_exposes_internal_formulas_input
+    # YAML 1.1 parses the workflow's on: key as boolean true
+    inputs = (workflow["on"] || workflow[true]).fetch("workflow_dispatch").fetch("inputs")
+    assert_equal "string", inputs.fetch("formulas").fetch("type")
+    refute inputs.fetch("formulas").fetch("required", false)
+    assert_equal "", inputs.fetch("formulas").fetch("default")
+  end
+
+  def test_shape_setup_uses_release_plan_script
+    steps = workflow.fetch("jobs").fetch("setup").fetch("steps")
+    setup = steps.find { |step| step["id"] == "setup" }
+    refute_nil setup
+    assert_equal 'bin/release-plan >> "$GITHUB_OUTPUT"', setup.fetch("run").strip
+    env = setup.fetch("env")
+    assert_equal "${{ inputs.formula }}", env.fetch("FORMULA_FILTER")
+    assert_equal "${{ inputs.formulas }}", env.fetch("FORMULAS")
+    assert_equal "${{ github.event.before }}", env.fetch("BEFORE")
+  end
+
+  private
+
+  def workflow
+    @workflow ||= workflow_from(WORKFLOW)
+  end
+
+  def mapping_keys(value, keys = [])
+    case value
+    when Hash
+      value.each do |key, child|
+        keys << key.to_s
+        mapping_keys(child, keys)
+      end
+    when Array
+      value.each { |child| mapping_keys(child, keys) }
+    end
+    keys
+  end
+end

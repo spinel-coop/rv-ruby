@@ -1,0 +1,222 @@
+#!/usr/bin/env ruby
+# frozen_string_literal: true
+
+require "minitest/autorun"
+require "fileutils"
+require "json"
+require_relative "workflow_test_helper"
+
+class BottlesWorkflowTest < Minitest::Test
+  WORKFLOW = File.expand_path("../.github/workflows/bottles.yml", __dir__).freeze
+
+  include WorkflowTestHelper
+
+  def test_shape_runs_three_platforms_and_uses_full_history
+    doc = workflow
+    on = doc["on"] || doc[true]
+
+    push = on.fetch("push")
+    assert_equal ["main"], push.fetch("branches")
+    assert_equal ["Formula/rv-portable-*.rb", "Abstract/rv-portable-formula.rb"], push.fetch("paths")
+
+    input = on.fetch("workflow_dispatch").fetch("inputs").fetch("formula")
+    assert_equal "string", input.fetch("type")
+    refute input.fetch("required", false)
+
+    assert_equal "Bottles", doc.fetch("name")
+    assert_equal({ "contents" => "read" }, doc.fetch("permissions"))
+    concurrency = doc.fetch("concurrency")
+    assert_equal "bottles", concurrency.fetch("group")
+    assert_equal false, concurrency.fetch("cancel-in-progress")
+
+    setup = doc.fetch("jobs").fetch("setup")
+    assert_equal "${{ steps.setup.outputs.formulae }}", setup.fetch("outputs").fetch("formulae")
+    assert_equal "${{ steps.setup.outputs.revision }}", setup.fetch("outputs").fetch("revision")
+    setup_checkout = setup.fetch("steps").find { |step| step["uses"]&.start_with?("actions/checkout@") }
+    refute_nil setup_checkout
+    assert_equal "main", setup_checkout.fetch("with")["ref"]
+    assert_equal 0, setup_checkout.fetch("with").fetch("fetch-depth")
+    refute setup_checkout.fetch("with").fetch("persist-credentials")
+
+    setup_steps = setup.fetch("steps")
+    setup_step = setup_steps.find { |step| step["id"] == "setup" }
+    refute_nil setup_step
+    assert_equal 'bin/bottles-plan >> "$GITHUB_OUTPUT"', setup_step.fetch("run").strip
+    assert_equal "${{ inputs.formula }}", setup_step.fetch("env").fetch("FORMULA_FILTER")
+
+    build = doc.fetch("jobs").fetch("build")
+    assert_equal "setup", build.fetch("needs")
+    assert_equal false, build.fetch("strategy").fetch("fail-fast")
+    matrix = build.fetch("strategy").fetch("matrix")
+    assert_equal "${{ fromJSON(needs.setup.outputs.formulae) }}", matrix.fetch("formula")
+
+    expected_runners = {
+      "macos-arm" => "namespace-profile-ruby-macos-arm",
+      "linux-x86" => "namespace-profile-ruby-linux-x86",
+      "linux-arm" => "namespace-profile-ruby-linux-arm",
+    }
+    platforms = Array(matrix["platform"])
+    runners = {}
+    Array(matrix["include"]).each do |entry|
+      next unless entry["platform"] && entry["runner"]
+
+      platforms << entry["platform"]
+      runners[entry["platform"]] = entry["runner"]
+    end
+    assert_equal expected_runners.keys.sort, platforms.uniq.sort
+    assert_equal expected_runners, runners
+
+    steps = build.fetch("steps")
+    assert_setup_homebrew(steps)
+    checkout = steps.find { |step| step["uses"]&.start_with?("actions/checkout@") }
+    refute_nil checkout
+    assert_equal "${{ needs.setup.outputs.revision }}", checkout.fetch("with").fetch("ref")
+    assert_equal 0, checkout.fetch("with").fetch("fetch-depth")
+    refute checkout.fetch("with").fetch("persist-credentials")
+
+    base_step = steps.find { |step| step["run"].to_s.include?("bin/set-bottle-base") }
+    refute_nil base_step
+    base_env = base_step.fetch("env")
+    assert_equal "${{ github.event_name }}", base_env.fetch("EVENT_NAME")
+    assert_equal "${{ github.event.before }}", base_env.fetch("BEFORE")
+    assert_equal "${{ needs.setup.outputs.revision }}", base_env.fetch("REVISION")
+    assert_equal 'bin/set-bottle-base "$REVISION" "$BEFORE" "$EVENT_NAME"', base_step.fetch("run").strip
+
+    runs = steps.filter_map { |step| step["run"] }
+    all_runs = runs.join("\n")
+    assert_includes all_runs, "brew install --build-bottle"
+    assert_includes all_runs, "brew test"
+    bottle_run = runs.find { |run| run.include?("brew bottle") }
+    refute_nil bottle_run
+    assert_includes bottle_run, "--json"
+    assert_includes bottle_run, "--root-url=https://ghcr.io/v2/spinel-coop/rv-ruby"
+    refute_includes bottle_run, "--no-rebuild"
+    refute_includes bottle_run, "--keep-old"
+
+    uploads = steps.select { |step| step["uses"]&.start_with?("actions/upload-artifact@") }
+    assert_equal 2, uploads.size
+    uploads.each { |step| assert step.fetch("uses").start_with?("actions/upload-artifact@") }
+    json_upload = uploads.find { |step| step.fetch("with").fetch("path").include?("*.bottle.json") }
+    tarball_upload = uploads.find { |step| step.fetch("with").fetch("path").include?("*.bottle*.tar.gz") }
+    refute_nil json_upload
+    refute_nil tarball_upload
+    assert_equal "deps_json_${{ matrix.platform }}_${{ matrix.formula }}", json_upload.fetch("with").fetch("name")
+    assert_equal "deps_tarball_${{ matrix.platform }}_${{ matrix.formula }}",
+                 tarball_upload.fetch("with").fetch("name")
+    assert_equal "error", json_upload.fetch("with").fetch("if-no-files-found")
+    assert_equal "error", tarball_upload.fetch("with").fetch("if-no-files-found")
+  end
+
+  def test_publish_uploads_all_artifacts_once
+    publish = workflow.fetch("jobs").fetch("publish")
+    assert_includes Array(publish.fetch("needs")), "build"
+    assert_equal "read", publish.dig("permissions", "contents")
+    assert_equal "write", publish.dig("permissions", "packages")
+
+    steps = publish.fetch("steps")
+    assert_setup_homebrew(steps)
+    checkout = steps.find { |step| step["uses"]&.start_with?("actions/checkout@") }
+    refute_nil checkout
+    assert_equal "${{ needs.setup.outputs.revision }}", checkout.fetch("with").fetch("ref")
+
+    download = steps.find { |step| step["uses"]&.start_with?("actions/download-artifact@") }
+    refute_nil download
+    assert download.fetch("uses").start_with?("actions/download-artifact@")
+    with = download.fetch("with")
+    assert_equal "deps_*", with.fetch("pattern")
+    assert_equal "bottles", with.fetch("path")
+    assert_equal true, with.fetch("merge-multiple")
+
+    upload_steps = steps.select { |step| step["run"].to_s.include?("brew pr-upload") }
+    assert_equal 1, upload_steps.size
+    upload_step = upload_steps.first
+    assert_equal "brew pr-upload --upload-only --root-url=https://ghcr.io/v2/spinel-coop/rv-ruby",
+                 upload_step.fetch("run").strip
+    assert_equal "bottles", upload_step["working-directory"]
+    refute_includes upload_step.fetch("run"), "--keep-old"
+    env = upload_step.fetch("env")
+    assert_equal "${{ github.actor }}", env.fetch("HOMEBREW_GITHUB_PACKAGES_USER")
+    assert_equal "${{ github.token }}", env.fetch("HOMEBREW_GITHUB_PACKAGES_TOKEN")
+  end
+
+  def test_verify_uses_script
+    job = workflow.fetch("jobs").fetch("verify")
+    assert job.fetch("steps").any? { |candidate| candidate["uses"].to_s.start_with?("actions/checkout@") }
+    step = job.fetch("steps").find { |candidate| candidate["id"] == "verify" }
+    refute_nil step
+    assert_equal "bin/verify-bottles", step.fetch("run").strip
+    assert_equal "${{ needs.setup.outputs.formulae }}", step.fetch("env").fetch("FORMULAE")
+  end
+
+  def test_setup_homebrew_action_is_composite
+    action = workflow_from(File.expand_path("../.github/actions/setup-homebrew/action.yml", __dir__))
+    assert_equal "composite", action.dig("runs", "using")
+  end
+
+  def test_commit_job_runs_only_after_publish_and_verify
+    commit = workflow.fetch("jobs").fetch("commit")
+    assert_equal %w[setup publish verify], Array(commit.fetch("needs"))
+    expected_condition = "${{ !cancelled() && needs.setup.result == 'success' && " \
+                         "needs.setup.outputs.formulae != '[]' && " \
+                         "needs.publish.result == 'success' && needs.verify.result == 'success' }}"
+    assert_equal expected_condition, commit.fetch("if")
+    assert_equal "read", commit.dig("permissions", "contents")
+    assert_equal "read", commit.dig("permissions", "actions")
+
+    steps = commit.fetch("steps")
+    assert_setup_homebrew(steps)
+    app_token = steps.find { |step| step["uses"]&.start_with?("actions/create-github-app-token@") }
+    refute_nil app_token
+    assert_equal "${{ secrets.RV_BOT_CLIENT_ID }}", app_token.fetch("with").fetch("client-id")
+    assert_equal "${{ secrets.RV_BOT_PRIVATE_KEY }}", app_token.fetch("with").fetch("private-key")
+    assert_equal "write", app_token.fetch("with").fetch("permission-contents")
+    assert_equal "write", app_token.fetch("with").fetch("permission-actions")
+
+    checkout = steps.find { |step| step["uses"]&.start_with?("actions/checkout@") }
+    refute_nil checkout
+    assert_equal 0, checkout.fetch("with").fetch("fetch-depth")
+    assert_equal "main", checkout.fetch("with")["ref"]
+    refute checkout.fetch("with").fetch("persist-credentials")
+
+    download = steps.find { |step| step["uses"]&.start_with?("actions/download-artifact@") }
+    refute_nil download
+    assert download.fetch("uses").start_with?("actions/download-artifact@")
+    assert_equal "deps_json_*", download.fetch("with").fetch("pattern")
+    assert_equal "bottles", download.fetch("with").fetch("path")
+
+    remote_step = steps.find { |step| step["run"].to_s.include?("git remote set-url origin") }
+    refute_nil remote_step
+    assert_includes remote_step.fetch("run"),
+                    "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}"
+    assert_includes remote_step.fetch("env").fetch("GH_TOKEN"), "steps.app-token.outputs.token"
+
+    commit_step = steps.find { |step| step["name"] == "Commit bottle blocks" }
+    refute_nil commit_step
+    assert_equal "bin/bottle-commit bottles bottles/landed.json", commit_step.fetch("run").strip
+
+    dependents_step = steps.find { |step| step["id"] == "dependents" }
+    refute_nil dependents_step
+    assert_includes dependents_step.fetch("run"), "bin/dependent-rubies bottles/landed.json"
+    assert_includes dependents_step.fetch("run"), 'echo "rubies=$rubies" >> "$GITHUB_OUTPUT"'
+
+    dispatch_step = steps.find { |step| step["name"] == "Dispatch release workflow to rebuild rubies" }
+    refute_nil dispatch_step
+    refute dispatch_step.key?("if")
+    assert_equal 'bin/dispatch-release "$RUBIES"', dispatch_step.fetch("run").strip
+    assert_equal "${{ steps.app-token.outputs.token }}", dispatch_step.fetch("env").fetch("GH_TOKEN")
+    assert_equal "${{ steps.dependents.outputs.rubies }}", dispatch_step.fetch("env").fetch("RUBIES")
+    assert_operator steps.index(commit_step), :<, steps.index(dependents_step)
+    assert_operator steps.index(dependents_step), :<, steps.index(dispatch_step)
+  end
+
+  private
+
+  def workflow
+    @workflow ||= workflow_from(WORKFLOW)
+  end
+
+  def assert_setup_homebrew(steps)
+    step = steps.find { |candidate| candidate["uses"].to_s.end_with?(".github/actions/setup-homebrew") }
+    refute_nil step, "job has no setup-homebrew step"
+  end
+end

@@ -1,0 +1,135 @@
+#!/usr/bin/env ruby
+# frozen_string_literal: true
+
+require "json"
+require "open3"
+
+MAX_ATTEMPTS = 3
+MIXIN_PATH = "Abstract/rv-portable-formula.rb"
+BOTTLE_COMMIT_SUBJECT = "bottle the portable formulae [skip ci]"
+
+def fail!(message)
+  warn "bottle-commit: #{message}"
+  exit 1
+end
+
+def run!(*command)
+  system(*command) || fail!("command failed: #{command.join(" ")}")
+end
+
+def quiet_success?(*command)
+  system(*command, out: File::NULL, err: File::NULL)
+end
+
+def formula_from(path)
+  data = JSON.parse(File.read(path))
+  return unless data.is_a?(Hash)
+
+  entry = data.values.find { |value| value.is_a?(Hash) && value["formula"].is_a?(Hash) }
+  entry && entry["formula"]
+rescue JSON::ParserError, SystemCallError
+  nil
+end
+
+# Print non-bottle-update commits from after the given revision.
+def non_bottle_commits_since?(revision, *paths)
+  out, _err, status = Open3.capture3("git", "log", "--format=%s", "--no-merges",
+                                     "#{revision}..HEAD", "--", *paths)
+  return true unless status.success?
+
+  out.each_line(chomp: true).any? { |subject| subject != BOTTLE_COMMIT_SUBJECT }
+end
+
+# Sorted, unique names of the bottled formulae
+def bottle_names(paths)
+  names = paths.map do |path|
+    formula = formula_from(path)
+    formula["name"] if formula
+  end
+  names.compact.sort.uniq
+end
+
+# Formula names for the next workflow job
+def write_names(output_path, names)
+  return unless output_path
+
+  File.write(output_path, JSON.generate(names))
+end
+
+# Reason a bottle JSON could not be merged
+def stale_reason(path)
+  formula = formula_from(path)
+  return "no formula entry" unless formula
+
+  name = formula["name"]
+  revision = formula["tap_git_revision"]
+  unless name.is_a?(String) && !name.empty? && revision.is_a?(String) && !revision.empty?
+    return "missing formula.name or formula.tap_git_revision"
+  end
+  unless quiet_success?("git", "cat-file", "-e", "#{revision}^{commit}")
+    return "tap_git_revision #{revision} is not a commit"
+  end
+
+  formula_path = "Formula/#{name}.rb"
+  return "#{formula_path} is missing" unless File.file?(formula_path)
+  return "#{name} did not exist at #{revision}" unless quiet_success?("git", "cat-file", "-e",
+                                                                      "#{revision}:#{formula_path}")
+  return "#{name} changed since #{revision}" if non_bottle_commits_since?(revision, formula_path, MIXIN_PATH)
+
+  nil
+end
+
+fail!("usage: bottle-commit DIR [OUTPUT]") unless [1, 2].include?(ARGV.length)
+
+dir = ARGV.fetch(0)
+output_path = ARGV[1]
+fail!("#{dir} is not a directory") unless File.directory?(dir)
+
+json_paths = Dir.children(dir)
+                .select { |name| name.end_with?(".bottle.json") }
+                .sort
+                .map { |name| File.join(dir, name) }
+fail!("no *.bottle.json files in #{dir}") if json_paths.empty?
+
+attempt = 0
+loop do
+  attempt += 1
+
+  run!("git", "fetch", "origin", "main")
+  run!("git", "switch", "--force-create", "main", "origin/main")
+
+  valid = json_paths.reject do |path|
+    reason = stale_reason(path)
+    next false unless reason
+
+    warn "bottle-commit: dropping #{File.basename(path)}: #{reason}"
+    true
+  end
+
+  if valid.empty?
+    puts "bottle-commit: every bottle is stale; nothing to commit"
+    write_names(output_path, [])
+    exit 0
+  end
+
+  run!("brew", "bottle", "--merge", "--write", "--no-commit", *valid)
+
+  formulas = Dir.glob("Formula/rv-portable-*.rb").sort
+  run!("git", "add", "--", *formulas) unless formulas.empty?
+
+  if quiet_success?("git", "diff", "--cached", "--quiet")
+    puts "bottle-commit: no formula changes to commit"
+    write_names(output_path, bottle_names(valid))
+    exit 0
+  end
+
+  run!("git", "commit", "-m", BOTTLE_COMMIT_SUBJECT)
+
+  if system("git", "push", "origin", "main")
+    write_names(output_path, bottle_names(valid))
+    exit 0
+  end
+
+  warn "bottle-commit: push rejected (attempt #{attempt}/#{MAX_ATTEMPTS})"
+  exit 1 if attempt >= MAX_ATTEMPTS
+end
