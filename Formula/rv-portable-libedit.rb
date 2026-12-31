@@ -10,10 +10,10 @@ class RvPortableLibedit < RvPortableFormula
 
   bottle do
     root_url "https://ghcr.io/v2/spinel-coop/rv-ruby"
-    rebuild 1
-    sha256 cellar: :any_skip_relocation, arm64_sequoia: "c598b19a299ce20ff9d6fad777adc4fa745ff95ee33103927c96a01e130d22e2"
-    sha256 cellar: :any_skip_relocation, arm64_linux:   "f3c60431f2b55a4015ba0e2d38181fcdce293fbd93b7c6d5c640be77f8e1b763"
-    sha256 cellar: :any_skip_relocation, x86_64_linux:  "b1b50852db4b6bcec71ebfb93748edececb7751f6f270c9b8d620460939a51c7"
+    rebuild 2
+    sha256 cellar: :any_skip_relocation, arm64_sequoia: "0968ee043963954a47af11886de5c32d5f24658d87cf54e9234e0f6d6689d723"
+    sha256 cellar: :any_skip_relocation, arm64_linux:   "6c50224b7c7e8031b5e3d2d537a6e364010d93f8084092cee21c86ddb4821515"
+    sha256 cellar: :any_skip_relocation, x86_64_linux:  "afd6a7bd52abdde14b8e735ae618fe49f06cf1ebe8b38eb385bf537a6521d5a1"
   end
 
   on_linux do

@@ -13,10 +13,10 @@ class RvPortableLibffi < RvPortableFormula
 
   bottle do
     root_url "https://ghcr.io/v2/spinel-coop/rv-ruby"
-    rebuild 1
-    sha256 cellar: :any_skip_relocation, arm64_sequoia: "e3b0a197e66ad0875b3afa667f12e9552e7a6d4443e5372616ea149992627a1f"
-    sha256 cellar: :any_skip_relocation, arm64_linux:   "5549daee2850f9cdae9b5ecd5d2913deb67bbb35cf8a3d5efe711e4cde1c0c12"
-    sha256 cellar: :any_skip_relocation, x86_64_linux:  "f102d334847f06218d2b5397760d366f9398e13c73662a36f8ff230a140ec497"
+    rebuild 2
+    sha256 cellar: :any_skip_relocation, arm64_sequoia: "f5864be0f2ccdf09292c3bbd74c8b6b1cfc0e38f0ff99f9411723126de84afc8"
+    sha256 cellar: :any_skip_relocation, arm64_linux:   "d49f59360fe1f5121d1c9ae4c8bd7100a14413f6197293b8e0e70473f3c65743"
+    sha256 cellar: :any_skip_relocation, x86_64_linux:  "6d08893f2ae417e67f335c0545262323f2be49a1c84ac75662b33cc151c64283"
   end
 
   def install

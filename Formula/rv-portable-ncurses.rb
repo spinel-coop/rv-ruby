@@ -11,10 +11,10 @@ class RvPortableNcurses < RvPortableFormula
 
   bottle do
     root_url "https://ghcr.io/v2/spinel-coop/rv-ruby"
-    rebuild 1
-    sha256 arm64_sequoia: "10ebd6f3cf0ff15fafc16e5b74635441e50760a51874a3c0c17774e8fbb4901f"
-    sha256 arm64_linux:   "f24cd63b9636607e48e121f8a017af80bd83da0f95f2819373b62079c1903e9e"
-    sha256 x86_64_linux:  "a1ff508b4cec14e5246402dd5e6186a1166dd1a7539df8d475fd52b4de191edc"
+    rebuild 2
+    sha256 arm64_sequoia: "6c992c3711d7a906177971aec948dc1fb30c88ed0db3d4091cd8f532ea615bae"
+    sha256 arm64_linux:   "693141a10902e8aa8dc48550d7a127b5fe73923c247c636761a7f53afe14ab8f"
+    sha256 x86_64_linux:  "06c0b6fe961f1404bb7108450a2bf2a67815ea5f65b7b0d5f125df9da863e817"
   end
 
   depends_on "pkg-config" => :build
